@@ -1,11 +1,45 @@
 # freertos-u585 — Occupancy firmware in C on FreeRTOS
 
 Satellite A of the [six-month plan](../plan/SIX_MONTH_ROADMAP.md).
-**Months 1–4. Not yet started.**
+**Months 1–4. Step 1 complete: C builds, flashes and prints on the U585.**
 
 The same occupancy firmware as `../coworkos/`, built a second time in C on
 FreeRTOS, so the two concurrency models can be measured against each other on
 identical hardware doing an identical job.
+
+The point is not the API — that is a weekend's reading. It is the failure modes
+Embassy never exposes you to: per-task stack sizing and high-water marks,
+priority inversion, `configMAX_SYSCALL_INTERRUPT_PRIORITY` and the NVIC
+priority footgun, the `...FromISR` discipline, and static allocation.
+
+---
+
+## Build and run
+
+```bash
+cmake -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake
+cmake --build build
+probe-rs run --chip STM32U585AIIx build/freertos-u585.elf
+```
+
+Expected:
+
+```
+freertos-u585 — step 1: plain C, no RTOS, no HAL
+  target : STM32U585AI, Cortex-M33
+  SystemCoreClock: 4000000 Hz
+  LD6 (red) = PH6, LD7 (green) = PH7, both active low
+
+tick 0
+tick 1
+```
+
+…and the two user LEDs alternating.
+
+Needs `arm-none-eabi-gcc` (tested on 13.2), `cmake` ≥ 3.20, and `probe-rs` —
+the same flashing tool the Rust side uses.
+
+---
 
 ## Rules
 
@@ -26,8 +60,61 @@ validation run. Those live in the flagship.
 Binary size · static and peak RAM · inference latency · jitter on the 1–2 s
 cadence · behaviour under a stalled I2C transaction. Numbers, not impressions.
 
-## Target
+---
 
-B-U585I-IOT02A (STM32U585, Cortex-M33). ST HAL + `arm-none-eabi-gcc`.
-SEGGER RTT for output — set it up before writing anything else, so you are
-not debugging blind.
+## Deliberate choices
+
+**CMake, not STM32CubeIDE.** CubeIDE generates a project that is hard to reason
+about and hard to build anywhere else. This is a page of compiler flags that
+each say what they mean, and it builds from a terminal like everything else in
+the programme.
+
+**probe-rs, not ST-LINK utilities or OpenOCD.** Reusing the tool already in
+daily use for the Rust firmware removes an axis of difference between the two
+implementations. When they are compared in month 4, the flashing and logging
+paths being identical means any difference observed is a real one.
+
+**No HAL yet.** The roadmap is explicit that the C toolchain is the real cost
+of this satellite, and that ST's HAL is arguably a larger unfamiliar thing than
+FreeRTOS itself. So they arrive one at a time. Step 1 answers one question —
+can we compile, link, flash and observe C on this board — and every line is
+ours or CMSIS, so a failure has nowhere to hide. The HAL is next, and its value
+will be visible by contrast: you cannot appreciate what a layer saves you until
+you have written the thing it replaces.
+
+**RTT written by hand, not SEGGER's.** SEGGER's implementation is licensed for
+use with their J-Link probes; this board has an on-board ST-LINK. Rather than
+argue about the terms, `src/rtt.c` is an independent implementation of the same
+wire format — about eighty lines of ring buffer. Understanding it is cheaper
+than trusting it, which is rather the point of this repo.
+
+---
+
+## Layout
+
+```
+CMakeLists.txt                 build definition
+cmake/arm-none-eabi.cmake      toolchain file: build for bare metal, not the host
+src/
+  main.c                       LED blink + RTT, direct register access
+  rtt.c / rtt.h                hand-written RTT output
+vendor/
+  cmsis_core/                  ARM CMSIS core headers
+  cmsis_device_u5/             ST device headers, startup, linker script
+```
+
+Nothing under `vendor/` is modified — both are upstream drops, so updating
+means replacing a directory.
+
+---
+
+## Progress
+
+- [x] **Step 1 — plain C builds, flashes and prints.** No RTOS, no HAL.
+- [ ] Step 2 — ST HAL in the build, the same blink through it, for the contrast
+- [ ] Step 3 — FreeRTOS: blinky, two tasks, a queue, a semaphore
+- [ ] Step 4 — the VL53L5CX ULD under FreeRTOS, no Rust in the loop
+- [ ] Step 5 — both sensors, task decomposition settled
+- [ ] Step 6 — measured against the Rust build
+
+See `NOTES.md` for what was learned along the way, `TODO.md` for what is next.

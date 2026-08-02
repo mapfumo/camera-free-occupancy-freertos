@@ -1,3 +1,82 @@
 # Notes
 
-Running log: what happened, what surprised you, what you measured.
+Running record of findings. Newest step last.
+
+---
+
+## Step 1 — plain C on the U585 (2026-08-02)
+
+Goal from the roadmap: *"finishing this month able to build and flash C on the
+U585 is success."* Done in one session, which was not the expectation — the
+groundwork already laid on the Rust side did most of the work.
+
+**Result:** 2184 bytes of flash, 2688 bytes of RAM (2.6 KB of which is the RTT
+buffer), LEDs alternating, log streaming.
+
+### What made it fast
+
+probe-rs already worked, the ST-LINK was already trusted, and the board was
+already known-good. The roadmap warns that the C toolchain arrives all at once
+— ST's HAL, the build system, and a different debug story — and that is true,
+but two of those three were already solved by the flagship. The remaining piece
+was genuinely just the compiler and the linker.
+
+### SystemCoreClock reads 4 MHz
+
+Worth noticing rather than fixing. The U585 boots on its 4 MHz internal
+oscillator (MSIS), and nothing here touches the clock tree. The Rust firmware
+climbs to 160 MHz from HSI16 through PLL1_R, which is forty times faster.
+
+That difference is not a defect, it is the honest starting point: CMSIS gives
+you register definitions and a startup file, and *nothing else*. Every clock,
+every peripheral, every pin is yours to configure. `embassy_stm32::init()`
+doing that in one call is exactly the kind of thing this satellite exists to
+make visible.
+
+### The RTT symbol has to be called `_SEGGER_RTT`
+
+Cost one confusing cycle. The first version named the control block `rtt_cb`,
+which worked perfectly and was completely invisible: firmware ran, LEDs
+blinked, probe-rs flashed it and printed nothing at all.
+
+Host tools locate the RTT control block by looking for a symbol named exactly
+`_SEGGER_RTT` in the ELF, and only fall back to scanning RAM for the magic
+string if it is absent. probe-rs found no symbol and did not scan, so it had
+nothing to attach to.
+
+The lesson generalises past RTT: when a tool discovers something by convention
+rather than configuration, the convention *is* the interface, and getting it
+subtly wrong fails silently rather than loudly.
+
+### Two things in the RTT implementation worth keeping
+
+**The ID string is written byte by byte at runtime, not as an initialiser.**
+If the literal `"SEGGER RTT"` existed in flash as well as RAM, a host scanning
+memory could match the flash copy — which is not a control block — and then
+read nonsense from whatever followed it.
+
+**A memory barrier before publishing the write offset.** The host reads this
+memory over SWD *while the CPU runs*. If the new offset became visible before
+the data it refers to, the host would be entitled to read bytes not yet
+written. One `dmb` makes the ordering explicit instead of hoping the compiler
+and the store buffer agree with the intent.
+
+### Newlib warnings that are noise
+
+The link emits `_close is not implemented and will always fail` and three
+siblings, from `nosys.specs`. The linker itself notes these do not account for
+garbage collection — and `nm` on the final binary confirms none of those
+symbols survive. Verified rather than assumed, because "probably fine" about a
+linker warning is how a real problem gets ignored later.
+
+### BSRR rather than ODR for the LEDs
+
+Setting a GPIO by read-modify-writing ODR is the obvious approach and is
+race-prone: read, read, write, write, and one update is lost. BSRR sets bits
+from its low half and clears them from its high half in a single atomic store,
+so two pieces of code touching different pins on the same port cannot corrupt
+each other.
+
+It matters little in a single-threaded blink loop. It matters a great deal from
+step 3 onward, when an RTOS can preempt between those instructions — so the
+habit is worth forming now rather than debugging later.

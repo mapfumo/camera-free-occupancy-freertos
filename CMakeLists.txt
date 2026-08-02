@@ -1,0 +1,105 @@
+# freertos-u585 — the C/FreeRTOS counterpart to the Rust firmware in coworkos.
+#
+# Build:
+#   cmake -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake
+#   cmake --build build
+#
+# Flash and watch RTT output:
+#   probe-rs run --chip STM32U585AIIx build/freertos-u585.elf
+#
+# CMake rather than STM32CubeIDE on purpose. CubeIDE generates a project you
+# then cannot easily reason about or build on a machine without it; this is
+# eleven lines of compiler flags that say exactly what they mean, and it builds
+# from a terminal like everything else in this programme.
+
+cmake_minimum_required(VERSION 3.20)
+
+project(freertos-u585 LANGUAGES C ASM)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
+# ---------------------------------------------------------------------------
+# Target architecture
+# ---------------------------------------------------------------------------
+#
+# These flags must match between every object *and* the linker, or the result
+# is a link error at best and a silently wrong calling convention at worst.
+#
+#   cortex-m33      the core in the STM32U585
+#   thumb           the only instruction set these parts execute
+#   fpv5-sp-d16     the single-precision FPU the M33 carries
+#   float-abi=hard  pass floats in FPU registers, not integer ones
+#
+# The Rust side of this project targets `thumbv8m.main-none-eabihf`, which
+# describes the same machine — the trailing `hf` is this same hard-float
+# decision, spelled differently.
+set(CPU_FLAGS
+    -mcpu=cortex-m33
+    -mthumb
+    -mfpu=fpv5-sp-d16
+    -mfloat-abi=hard
+)
+
+add_compile_options(
+    ${CPU_FLAGS}
+    -Wall
+    -Wextra
+    # Warnings that catch real embedded mistakes:
+    -Wshadow            # a local quietly hiding an outer variable
+    -Wdouble-promotion  # a stray double, which on an SP-only FPU is software
+    -Wundef             # #if on a macro that was never defined
+    -Og                 # optimise, but keep the code steppable in a debugger
+    -g3
+    -ffunction-sections # each function in its own section, so the linker...
+    -fdata-sections     # ...can discard whatever is never called
+    -fno-common         # tentative definitions become errors, not merged symbols
+)
+
+add_link_options(
+    ${CPU_FLAGS}
+    -T${CMAKE_CURRENT_SOURCE_DIR}/vendor/cmsis_device_u5/linker/STM32U585xx_FLASH.ld
+    --specs=nano.specs   # the small newlib, without full printf machinery
+    --specs=nosys.specs  # stub out file/process syscalls that cannot exist here
+    -Wl,--gc-sections    # drop the unused sections the flags above created
+    -Wl,-Map=${CMAKE_BINARY_DIR}/${PROJECT_NAME}.map
+    -Wl,--print-memory-usage
+)
+
+# ---------------------------------------------------------------------------
+# Sources
+# ---------------------------------------------------------------------------
+
+add_executable(${PROJECT_NAME}
+    src/main.c
+    src/rtt.c
+    vendor/cmsis_device_u5/Source/system_stm32u5xx.c
+    vendor/cmsis_device_u5/Source/startup_stm32u585xx.s
+)
+
+target_include_directories(${PROJECT_NAME} PRIVATE
+    src
+    vendor/cmsis_core
+    vendor/cmsis_device_u5/Include
+)
+
+# Selects the register definitions for this exact part out of the family
+# header, which covers a dozen variants with different peripherals.
+target_compile_definitions(${PROJECT_NAME} PRIVATE STM32U585xx)
+
+set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${PROJECT_NAME}" SUFFIX ".elf")
+
+# ---------------------------------------------------------------------------
+# Post-build
+# ---------------------------------------------------------------------------
+#
+# probe-rs flashes the ELF directly, so .bin and .hex are not needed for the
+# normal workflow — they are here because other tools (ST-LINK utilities, a
+# bootloader) want them, and generating them costs nothing.
+
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_SIZE} $<TARGET_FILE:${PROJECT_NAME}>
+    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${PROJECT_NAME}> ${PROJECT_NAME}.bin
+    COMMAND ${CMAKE_OBJCOPY} -O ihex   $<TARGET_FILE:${PROJECT_NAME}> ${PROJECT_NAME}.hex
+    COMMENT "Size, and .bin/.hex alongside the .elf"
+)
