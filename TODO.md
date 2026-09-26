@@ -1,6 +1,12 @@
 # TODO
 
-## Next: step 2 — add the ST HAL
+Satellite A of the [programme](../plan/SIX_MONTH_ROADMAP.md). Sub-gates A1–A4;
+A4 is the programme's Gate 6. **A1 (toolchain) done 2026-08-02.**
+
+Pace: roughly one weekend day a fortnight until the flagship passes Gate 5,
+then this becomes the main effort. The flagship has right of way.
+
+## A2 — add the ST HAL
 
 - [ ] Vendor `stm32u5xx_hal_driver` alongside the CMSIS drop already in
       `vendor/`, and add a `stm32u5xx_hal_conf.h` enabling only the modules
@@ -14,7 +20,7 @@
       the same speed.
 - [ ] Set up SysTick and replace `crude_delay` with a real millisecond tick.
 
-## Then: step 3 — FreeRTOS
+## A2 (cont.) — FreeRTOS
 
 - [ ] Vendor the kernel; use the **`ARM_CM33_NTZ`** port (non-TrustZone).
 - [ ] `xTaskCreate` blinky. Native API only — no CMSIS-RTOS2 wrapper.
@@ -27,7 +33,7 @@
       *before* calling any `...FromISR` API. Getting this wrong corrupts the
       kernel in ways that take days to find.
 
-## Later
+## A3 — sensors under FreeRTOS
 
 - [ ] VL53L5CX ULD under FreeRTOS. The platform layer already exists in Rust
       in the flagship — this is the C equivalent, and comparing the two is
@@ -35,7 +41,7 @@
 - [ ] Priority-inheriting mutex on the shared I2C bus.
 - [ ] Frame-ready via task notification or `xQueueSendFromISR`, not a polled
       flag.
-- [ ] Start the comparison notes while both designs are fresh, not in month 4.
+- [ ] Start the comparison notes while both designs are fresh, not at A4.
 
 ## Housekeeping
 

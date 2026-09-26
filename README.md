@@ -55,7 +55,7 @@ Far enough for an honest comparison — sensors in, inference running,
 telemetry out. **Not** the BACnet integration, **not** the multi-day
 validation run. Those live in the flagship.
 
-## What gets measured (month 4)
+## What gets measured (Gate 6 / A4)
 
 Binary size · static and peak RAM · inference latency · jitter on the 1–2 s
 cadence · behaviour under a stalled I2C transaction. Numbers, not impressions.
@@ -71,7 +71,7 @@ the programme.
 
 **probe-rs, not ST-LINK utilities or OpenOCD.** Reusing the tool already in
 daily use for the Rust firmware removes an axis of difference between the two
-implementations. When they are compared in month 4, the flashing and logging
+implementations. When they are compared at Gate 6, the flashing and logging
 paths being identical means any difference observed is a real one.
 
 **No HAL yet.** The roadmap is explicit that the C toolchain is the real cost
