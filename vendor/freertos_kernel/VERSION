@@ -1,0 +1,1 @@
+V11.3.3 (https://github.com/FreeRTOS/FreeRTOS-Kernel, tag V11.3.3, commit 8959280). Only the files this board uses: core sources, include/, portable/GCC/ARM_CM33_NTZ/non_secure (Cortex-M33, TrustZone off), portable/MemMang/heap_4.c.

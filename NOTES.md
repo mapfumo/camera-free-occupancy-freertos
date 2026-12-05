@@ -80,3 +80,25 @@ each other.
 It matters little in a single-threaded blink loop. It matters a great deal from
 step 3 onward, when an RTOS can preempt between those instructions — so the
 habit is worth forming now rather than debugging later.
+
+---
+
+## Step 2 prep — HAL and kernel vendored, board-free (2026-12-05)
+
+Done while the flagship's U585 runs its Gate 5 checkpoint, so nothing here
+has touched hardware yet.
+
+- **ST HAL v1.6.3** in `vendor/stm32u5xx_hal_driver`, the release that goes
+  with the CMSIS v1.4.3 drop from step 1. All of it is vendored (14 MB of
+  text, which compresses well in git), but only the modules switched on in
+  `src/stm32u5xx_hal_conf.h` are compiled. That file is ST's template with
+  every module commented out except the A2 set — the template enables all
+  58, which would compile the whole HAL for a blinky.
+- The HAL is its **own CMake library with `-w`**. Its warnings are ST's to
+  fix; under this project's `-Wextra -Wshadow -Wdouble-promotion` they would
+  be a wall that hides ours. Our code keeps the strict flags.
+- **FreeRTOS V11.3.3** in `vendor/freertos_kernel`: just the core, the
+  headers, the `ARM_CM33_NTZ` port and `heap_4`. Not built until there is a
+  `FreeRTOSConfig.h`.
+- The one trap worth deciding on paper first: **HAL and FreeRTOS both want
+  SysTick.** See TODO, "Decide the HAL timebase".

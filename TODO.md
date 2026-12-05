@@ -8,9 +8,12 @@ then this becomes the main effort. The flagship has right of way.
 
 ## A2 — add the ST HAL
 
-- [ ] Vendor `stm32u5xx_hal_driver` alongside the CMSIS drop already in
+- [x] ~~Vendor `stm32u5xx_hal_driver` alongside the CMSIS drop already in
       `vendor/`, and add a `stm32u5xx_hal_conf.h` enabling only the modules
-      actually used.
+      actually used.~~ 2026-12-05: HAL v1.6.3 (pairs with the CMSIS v1.4.3
+      drop), built as its own `stm32_hal` library with ST's warnings
+      silenced; `src/stm32u5xx_hal_conf.h` enables CORTEX, RCC, PWR, FLASH,
+      GPIO, ICACHE (+ EXTI, DMA). Compiles; nothing calls it yet.
 - [ ] Rewrite the LED blink to go through `HAL_GPIO_*` instead of direct
       register writes. Keep the register version in git history — the diff
       between them is the whole point of the exercise.
@@ -19,10 +22,21 @@ then this becomes the main effort. The flagship has right of way.
       comparison of the two implementations is meaningless until they run at
       the same speed.
 - [ ] Set up SysTick and replace `crude_delay` with a real millisecond tick.
+- [ ] Turn on ICACHE, as the Rust firmware does (`clock::enable_icache`).
+      Without it the inference comparison measures flash wait states.
 
 ## A2 (cont.) — FreeRTOS
 
-- [ ] Vendor the kernel; use the **`ARM_CM33_NTZ`** port (non-TrustZone).
+- [x] ~~Vendor the kernel; use the **`ARM_CM33_NTZ`** port (non-TrustZone).~~
+      2026-12-05: V11.3.3, only the files this board uses (core, include,
+      `portable/GCC/ARM_CM33_NTZ/non_secure`, `heap_4`). **Not in the build
+      yet** — it needs `FreeRTOSConfig.h` first.
+- [ ] **Decide the HAL timebase before FreeRTOS goes in.** HAL_Init() takes
+      SysTick for `HAL_GetTick()`/`HAL_Delay()`, and the FreeRTOS port wants
+      SysTick for the kernel tick. The usual answer is to move the HAL's tick
+      to a spare timer (TIM6/TIM7, `HAL_InitTick` override) and give SysTick
+      to the kernel. Deciding it late is a classic source of `HAL_Delay`
+      hanging forever inside a task.
 - [ ] `xTaskCreate` blinky. Native API only — no CMSIS-RTOS2 wrapper.
 - [ ] Two tasks, a queue between them, a semaphore.
 - [ ] Turn on `configCHECK_FOR_STACK_OVERFLOW` and
@@ -46,6 +60,10 @@ then this becomes the main effort. The flagship has right of way.
 ## Housekeeping
 
 - [ ] `TROUBLESHOOTING.md` is still the scaffold stub.
+- [ ] The link prints newlib warnings (`_close/_lseek/_read/_write is not
+      implemented`). Harmless (nosys stubs, present since step 1 with this
+      toolchain), but they will hide a real warning one day: provide empty
+      stubs in a `syscalls.c` or find what pulls them in.
 - [ ] Consider splitting the flagship's sensor conversion maths into a
       dependency-free crate — this repo will want the same arithmetic in C,
       and that would give one reference implementation to check against.

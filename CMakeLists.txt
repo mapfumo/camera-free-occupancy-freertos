@@ -67,6 +67,42 @@ add_link_options(
 )
 
 # ---------------------------------------------------------------------------
+# ST HAL (vendor/stm32u5xx_hal_driver, v1.6.3)
+# ---------------------------------------------------------------------------
+#
+# Its own static library so its warnings can be silenced without relaxing
+# ours: these are ST's warnings to fix, not this project's, and a wall of them
+# would hide the ones that matter. Only the modules enabled in
+# src/stm32u5xx_hal_conf.h are compiled; add a module there *and* here.
+
+set(HAL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/vendor/stm32u5xx_hal_driver)
+add_library(stm32_hal STATIC
+    ${HAL_DIR}/Src/stm32u5xx_hal.c
+    ${HAL_DIR}/Src/stm32u5xx_hal_cortex.c
+    ${HAL_DIR}/Src/stm32u5xx_hal_rcc.c
+    ${HAL_DIR}/Src/stm32u5xx_hal_rcc_ex.c
+    ${HAL_DIR}/Src/stm32u5xx_hal_pwr.c
+    ${HAL_DIR}/Src/stm32u5xx_hal_pwr_ex.c
+    ${HAL_DIR}/Src/stm32u5xx_hal_flash.c
+    ${HAL_DIR}/Src/stm32u5xx_hal_flash_ex.c
+    ${HAL_DIR}/Src/stm32u5xx_hal_gpio.c
+    ${HAL_DIR}/Src/stm32u5xx_hal_icache.c
+    ${HAL_DIR}/Src/stm32u5xx_hal_exti.c
+    ${HAL_DIR}/Src/stm32u5xx_hal_dma.c
+    ${HAL_DIR}/Src/stm32u5xx_hal_dma_ex.c
+)
+target_include_directories(stm32_hal PUBLIC
+    src                      # stm32u5xx_hal_conf.h lives with our code
+    ${HAL_DIR}/Inc
+    vendor/cmsis_core
+    vendor/cmsis_device_u5/Include
+)
+# USE_HAL_DRIVER makes stm32u5xx.h pull in the HAL; PUBLIC so our code sees
+# the same definitions the library was built with.
+target_compile_definitions(stm32_hal PUBLIC STM32U585xx USE_HAL_DRIVER)
+target_compile_options(stm32_hal PRIVATE -w)
+
+# ---------------------------------------------------------------------------
 # Sources
 # ---------------------------------------------------------------------------
 
@@ -77,15 +113,9 @@ add_executable(${PROJECT_NAME}
     vendor/cmsis_device_u5/Source/startup_stm32u585xx.s
 )
 
-target_include_directories(${PROJECT_NAME} PRIVATE
-    src
-    vendor/cmsis_core
-    vendor/cmsis_device_u5/Include
-)
-
-# Selects the register definitions for this exact part out of the family
-# header, which covers a dozen variants with different peripherals.
-target_compile_definitions(${PROJECT_NAME} PRIVATE STM32U585xx)
+# Include paths and STM32U585xx (which selects this exact part's register
+# definitions out of the family header) come from stm32_hal, PUBLIC.
+target_link_libraries(${PROJECT_NAME} PRIVATE stm32_hal)
 
 set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${PROJECT_NAME}" SUFFIX ".elf")
 
