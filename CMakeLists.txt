@@ -108,6 +108,7 @@ target_compile_options(stm32_hal PRIVATE -w)
 
 add_executable(${PROJECT_NAME}
     src/main.c
+    src/clock.c
     src/rtt.c
     vendor/cmsis_device_u5/Source/system_stm32u5xx.c
     vendor/cmsis_device_u5/Source/startup_stm32u585xx.s
