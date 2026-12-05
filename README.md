@@ -1,11 +1,22 @@
 # freertos-u585 — Occupancy firmware in C on FreeRTOS
 
-Satellite A of the [six-month plan](../plan/SIX_MONTH_ROADMAP.md).
-**Months 1–4. Step 1 complete: C builds, flashes and prints on the U585.**
+**Status: step 2a — ST HAL, 160 MHz, running on the board. FreeRTOS next.**
 
-The same occupancy firmware as `../coworkos/`, built a second time in C on
-FreeRTOS, so the two concurrency models can be measured against each other on
-identical hardware doing an identical job.
+The occupancy firmware from
+**[camera-free-occupancy](https://github.com/mapfumo/camera-free-occupancy)**
+(Rust, Embassy), built a second time in C on FreeRTOS, so the two can be
+measured against each other on identical hardware doing an identical job.
+
+| | Rust version | This repo |
+|---|---|---|
+| Language / runtime | Rust, Embassy async | C, FreeRTOS (native API) |
+| Vendor layer | `embassy-stm32` | ST HAL |
+| Board, sensors, model | B-U585I-IOT02A, VL53L5CX + AMG8833, same model | same |
+| Code to compare against | [`firmware/`](https://github.com/mapfumo/camera-free-occupancy/tree/main/firmware) | `src/` |
+
+The clock setup is the first direct pair:
+[`clock.rs`](https://github.com/mapfumo/camera-free-occupancy/blob/main/firmware/src/clock.rs)
+there, [`src/clock.c`](src/clock.c) here.
 
 The point is not the API — that is a weekend's reading. It is the failure modes
 Embassy never exposes you to: per-task stack sizing and high-water marks,
@@ -22,19 +33,23 @@ cmake --build build
 probe-rs run --chip STM32U585AIIx build/freertos-u585.elf
 ```
 
+With more than one ST-LINK plugged in, add `--probe <VID:PID:serial>`
+(from `probe-rs list`).
+
 Expected:
 
 ```
-freertos-u585 — step 1: plain C, no RTOS, no HAL
-  target : STM32U585AI, Cortex-M33
-  SystemCoreClock: 4000000 Hz
-  LD6 (red) = PH6, LD7 (green) = PH7, both active low
+freertos-u585 - step 2a: ST HAL, 160 MHz, no RTOS yet
+  SystemCoreClock: 160000000 Hz
+  expect one tick line per 500 ms; LEDs alternate at 1 Hz
 
-tick 0
-tick 1
+tick 0  at 0 ms
+tick 1  at 501 ms
 ```
 
-…and the two user LEDs alternating.
+…and the two user LEDs alternating. Step 1, the same blinky with raw
+register writes, is commit `34a3213`: `git diff 34a3213 -- src/main.c`
+shows what the HAL replaced.
 
 Needs `arm-none-eabi-gcc` (tested on 13.2), `cmake` ≥ 3.20, and `probe-rs` —
 the same flashing tool the Rust side uses.
