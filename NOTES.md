@@ -102,3 +102,19 @@ has touched hardware yet.
   `FreeRTOSConfig.h`.
 - The one trap worth deciding on paper first: **HAL and FreeRTOS both want
   SysTick.** See TODO, "Decide the HAL timebase".
+
+---
+
+## Step 2a — HAL blinky at 160 MHz, on the board (2026-12-05)
+
+Worked first flash. RTT: `SystemCoreClock: 160000000`, tick lines 501 ms
+apart by `HAL_GetTick()` and ~504 ms apart by the host's timestamps (RTT
+polling latency). Two independent clocks agreeing is the real test: a wrong
+PLL setting with a tick armed for the assumed speed would make them disagree
+by up to 40x. The extra 1 ms is `HAL_Delay` adding a tick so a delay is
+never shorter than asked.
+
+Size: 2.2 KB (registers) -> 8.3 KB flash (HAL GPIO + RCC + PWR + ICACHE).
+
+Flashing with both ST-LINKs plugged in needs `--probe 0483:374e:...` (the
+U585's STLink V3), or probe-rs stops at an interactive prompt.

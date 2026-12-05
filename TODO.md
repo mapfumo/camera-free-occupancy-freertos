@@ -14,17 +14,17 @@ then this becomes the main effort. The flagship has right of way.
       drop), built as its own `stm32_hal` library with ST's warnings
       silenced; `src/stm32u5xx_hal_conf.h` enables CORTEX, RCC, PWR, FLASH,
       GPIO, ICACHE (+ EXTI, DMA). Compiles; nothing calls it yet.
-- [~] Rewrite the LED blink to go through `HAL_GPIO_*` instead of direct
-      register writes. *Written 2026-12-05 (f73c54e), not yet flashed.* Keep the register version in git history — the diff
+- [x] Rewrite the LED blink to go through `HAL_GPIO_*` instead of direct
+      register writes. *Done 2026-12-05 (f73c54e), runs on the board.* Keep the register version in git history — the diff
       between them is the whole point of the exercise.
-- [~] *Written, not yet flashed (`src/clock.c`): expect RTT to print
-      SystemCoreClock 160000000 and ticks 500 ms apart.* Configure the clock tree properly: 160 MHz to match the Rust firmware.
+- [x] *Done 2026-12-05 (`src/clock.c`): RTT prints SystemCoreClock
+      160000000, ticks 501 ms apart by HAL_GetTick and by the host clock.* Configure the clock tree properly: 160 MHz to match the Rust firmware.
       Right now `SystemCoreClock` is 4 MHz, the boot default. Any later
       comparison of the two implementations is meaningless until they run at
       the same speed.
-- [~] Set up SysTick and replace `crude_delay` with a real millisecond tick.
-      *Written (HAL_Delay on SysTick), not yet flashed.*
-- [~] *Written (`icache_init`), not yet flashed.* Turn on ICACHE, as the Rust firmware does (`clock::enable_icache`).
+- [x] Set up SysTick and replace `crude_delay` with a real millisecond tick.
+      *Done (HAL_Delay on SysTick; it waits one extra tick by design).*
+- [x] *Done (`icache_init`).* Turn on ICACHE, as the Rust firmware does (`clock::enable_icache`).
       Without it the inference comparison measures flash wait states.
 
 ## A2 (cont.) — FreeRTOS
