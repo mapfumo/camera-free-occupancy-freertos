@@ -34,19 +34,26 @@ then this becomes the main effort. The flagship has right of way.
       `portable/GCC/ARM_CM33_NTZ/non_secure`, `heap_4`). `src/FreeRTOSConfig.h`
       written; the kernel compiles against it with no warnings, but is
       not linked into the firmware until step 2b.
-- [ ] **Decide the HAL timebase before FreeRTOS goes in.** HAL_Init() takes
+- [x] *Done 2026-12-06: HAL tick on TIM6 (`src/hal_timebase_tim6.c`); kernel
+      and HAL ticks agree to the millisecond on the board.*
+      **Decide the HAL timebase before FreeRTOS goes in.** HAL_Init() takes
       SysTick for `HAL_GetTick()`/`HAL_Delay()`, and the FreeRTOS port wants
       SysTick for the kernel tick. The usual answer is to move the HAL's tick
       to a spare timer (TIM6/TIM7, `HAL_InitTick` override) and give SysTick
       to the kernel. Deciding it late is a classic source of `HAL_Delay`
       hanging forever inside a task.
-- [ ] `xTaskCreate` blinky. Native API only — no CMSIS-RTOS2 wrapper.
-- [ ] Two tasks, a queue between them, a semaphore.
-- [ ] Turn on `configCHECK_FOR_STACK_OVERFLOW` and
+- [x] `xTaskCreate` blinky. Native API only — no CMSIS-RTOS2 wrapper.
+- [x] Two tasks, a queue between them, a semaphore. *2026-12-06: ticker ->
+      queue -> led, plus a mutex (priority-inheriting semaphore) around RTT.*
+- [x] Turn on `configCHECK_FOR_STACK_OVERFLOW` and
       `configUSE_TRACE_FACILITY` from the start, not after the first crash.
-- [ ] Size the task stacks by measuring `uxTaskGetStackHighWaterMark`, not by
-      guessing.
-- [ ] Check NVIC priorities against `configMAX_SYSCALL_INTERRUPT_PRIORITY`
+      *Overflow detection proven: `-DSTACK_OVERFLOW_TEST=ON` faults with
+      CFSR = 0x00100000 (STKOF, the M33's PSPLIM).*
+- [~] Size the task stacks by measuring `uxTaskGetStackHighWaterMark`, not by
+      guessing. *Measured: 22-36 words used of 256. The A2 tasks are
+      throwaway, so the real sizing happens on A3's tasks, the same way.*
+- [ ] (Moves to A3: nothing calls a FromISR API yet.) Check NVIC priorities
+      against `configMAX_SYSCALL_INTERRUPT_PRIORITY`
       *before* calling any `...FromISR` API. Getting this wrong corrupts the
       kernel in ways that take days to find.
 

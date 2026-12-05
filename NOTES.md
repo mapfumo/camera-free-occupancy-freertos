@@ -118,3 +118,32 @@ Size: 2.2 KB (registers) -> 8.3 KB flash (HAL GPIO + RCC + PWR + ICACHE).
 
 Flashing with both ST-LINKs plugged in needs `--probe 0483:374e:...` (the
 U585's STLink V3), or probe-rs stops at an interactive prompt.
+
+---
+
+## Step 2b — FreeRTOS on the board (2026-12-06)
+
+Worked first flash: three tasks, a queue, a mutex.
+
+- **TrustZone setting confirmed:** `configENABLE_TRUSTZONE 0`,
+  `configRUN_FREERTOS_SECURE_ONLY 0` — the first context switch went
+  through. (Rule for this programme: never touch option bytes on the only
+  board; fix the config, not the board.)
+- **Ticks 500 ms apart exactly**, not 501 as in 2a: `xTaskDelayUntil` keeps a
+  fixed period; `HAL_Delay` adds a tick by design.
+- **Two timers agree:** kernel tick (SysTick) and HAL tick (TIM6) print the
+  same millisecond every line.
+- **Stacks:** ticker 28, led 36, monitor 24, idle 22 words used (of 256 /
+  128). Heap: 28,528 B free of 32,768 after creating 3 tasks, the idle task, a
+  queue and a mutex — about 4.2 KB, mostly the 1 KiB stacks.
+- **Size:** 18.2 KB flash (2a: 8.3 KB), 35.9 KB RAM (32 KB of it the heap).
+- **Overflow test** (`-DSTACK_OVERFLOW_TEST=ON`): HardFault with CFSR =
+  0x00100000 (bit 20, STKOF) and HFSR = 0x40000000 (FORCED: the UsageFault
+  escalated). The M33's PSPLIM catches the overflow in hardware at the first
+  bad write, before `configCHECK_FOR_STACK_OVERFLOW`'s context-switch check
+  ever gets a chance. On a Cortex-M4 (no PSPLIM) the hook would be the only
+  net, and it fires *after* the damage.
+- **probe-rs catches the HardFault before our handler prints**: it halts on
+  the exception (vector catch) and shows `HardFault_Handler` as frame 0. Read
+  the reason directly instead: `probe-rs read --chip STM32U585AIIx b32
+  0xE000ED28 1` (CFSR), `0xE000ED2C` (HFSR). They hold until reset.
