@@ -12,6 +12,7 @@
  *           the Rust side; the comparison is meaningless with it off here)
  *   EXTI, DMA  pulled in by GPIO / RCC internals
  *   TIM     TIM6, the HAL's 1 ms tick once FreeRTOS owns SysTick
+ *   I2C     I2C1, the sensor bus (VL53L5CX, AMG8833)
  *
  * To add a peripheral: un-comment its line below and add its .c file in
  * CMakeLists.txt. Nothing else in the HAL is compiled.
@@ -75,7 +76,7 @@ extern "C" {
 /* #define HAL_GTZC_MODULE_ENABLED */
 /* #define HAL_HASH_MODULE_ENABLED */
 /* #define HAL_HCD_MODULE_ENABLED */
-/* #define HAL_I2C_MODULE_ENABLED */
+#define HAL_I2C_MODULE_ENABLED
 #define HAL_ICACHE_MODULE_ENABLED
 /* #define HAL_IRDA_MODULE_ENABLED */
 /* #define HAL_IWDG_MODULE_ENABLED */

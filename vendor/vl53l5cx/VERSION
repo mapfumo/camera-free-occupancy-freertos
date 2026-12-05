@@ -1,0 +1,1 @@
+VL53L5CX ULD 2.0.0 (VL53L5CX_API_REVISION), the same copy coworkos/firmware/vendor/vl53l5cx links. platform/platform.h is ST's template (address + ctx); the implementation is src/vl53l5cx_platform.c.

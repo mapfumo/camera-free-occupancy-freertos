@@ -92,6 +92,8 @@ add_library(stm32_hal STATIC
     ${HAL_DIR}/Src/stm32u5xx_hal_dma_ex.c
     ${HAL_DIR}/Src/stm32u5xx_hal_tim.c
     ${HAL_DIR}/Src/stm32u5xx_hal_tim_ex.c
+    ${HAL_DIR}/Src/stm32u5xx_hal_i2c.c
+    ${HAL_DIR}/Src/stm32u5xx_hal_i2c_ex.c
 )
 target_include_directories(stm32_hal PUBLIC
     src                      # stm32u5xx_hal_conf.h lives with our code
@@ -132,6 +134,19 @@ target_include_directories(freertos_kernel PUBLIC
 )
 
 # ---------------------------------------------------------------------------
+# VL53L5CX ULD (vendor/vl53l5cx, 2.0.0): ST's portable sensor driver
+# ---------------------------------------------------------------------------
+#
+# The same copy the Rust firmware links. Like the HAL, compiled with its
+# warnings off (ST's code); the platform layer it calls into is ours,
+# src/vl53l5cx_platform.c, and is held to the strict flags.
+
+set(ULD_DIR ${CMAKE_CURRENT_SOURCE_DIR}/vendor/vl53l5cx)
+add_library(vl53l5cx_uld STATIC ${ULD_DIR}/src/vl53l5cx_api.c)
+target_include_directories(vl53l5cx_uld PUBLIC ${ULD_DIR}/inc ${ULD_DIR}/platform)
+target_compile_options(vl53l5cx_uld PRIVATE -w)
+
+# ---------------------------------------------------------------------------
 # Sources
 # ---------------------------------------------------------------------------
 
@@ -139,6 +154,8 @@ add_executable(${PROJECT_NAME}
     src/main.c
     src/clock.c
     src/hal_timebase_tim6.c
+    src/i2c_bus.c
+    src/vl53l5cx_platform.c
     src/rtt.c
     vendor/cmsis_device_u5/Source/system_stm32u5xx.c
     vendor/cmsis_device_u5/Source/startup_stm32u585xx.s
@@ -146,14 +163,7 @@ add_executable(${PROJECT_NAME}
 
 # Include paths and STM32U585xx (which selects this exact part's register
 # definitions out of the family header) come from stm32_hal, PUBLIC.
-target_link_libraries(${PROJECT_NAME} PRIVATE stm32_hal freertos_kernel)
-
-# cmake -B build -DSTACK_OVERFLOW_TEST=ON: adds a task that overflows its
-# stack on purpose, to prove the overflow detection works. Off normally.
-option(STACK_OVERFLOW_TEST "Build the deliberate stack-overflow task" OFF)
-if(STACK_OVERFLOW_TEST)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE STACK_OVERFLOW_TEST)
-endif()
+target_link_libraries(${PROJECT_NAME} PRIVATE stm32_hal freertos_kernel vl53l5cx_uld)
 
 set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${PROJECT_NAME}" SUFFIX ".elf")
 

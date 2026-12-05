@@ -1,85 +1,83 @@
 /**
  * @file main.c
- * @brief Step 2b of the FreeRTOS satellite: the first real FreeRTOS program.
+ * @brief Step 3a of the FreeRTOS satellite: the VL53L5CX under FreeRTOS, in C.
  *
- * Three tasks, a queue, a mutex:
+ * Two tasks:
  *
- *   ticker  (priority 2)  every 500 ms, sends a counter onto `tick_queue`
- *   led     (priority 1)  waits on `tick_queue`; sets the LEDs from each value
- *   monitor (priority 1)  every 5 s, reports each task's stack high-water
- *                          mark and the heap's low-water mark
+ *   tof     (priority 3)  powers the sensor, downloads its firmware, then
+ *                          reads an 8x8 frame at 5 Hz and logs a summary
+ *   monitor (priority 1)  every 5 s, stack high-water marks and heap
  *
- *   ticker --[tick_queue, 4 x uint32_t]--> led
- *   all three --[log_mutex]--> RTT
+ * Same sensor, same ULD (2.0.0), same bus speed and polling scheme as
+ * coworkos's `fused_stream`, minus the AMG8833 (3b) and the model (A4).
+ * Step 2b (commit c9f6adb) has the tasks-and-queue exercise this replaces.
  *
- * Read it against step 2a (`git diff f73c54e -- src/main.c`): the LED code is
- * the same, but nothing spins any more. Every task spends almost all its time
- * BLOCKED (waiting on a delay or a queue), and while all of them are blocked
- * the kernel runs the idle task. That is the difference from HAL_Delay, and
- * it is what lets a slow job and a time-critical job share one core.
+ * ## Why the sensor task has the highest priority
  *
- * Compare with Embassy (coworkos firmware): there, a task gives up the CPU
- * only at an `.await`. Here the kernel can PREEMPT: the moment ticker's delay
- * expires, it interrupts led or monitor mid-instruction-stream, because it
- * has the higher priority. More responsive, and the reason shared data needs
- * a mutex here where Embassy often doesn't.
+ * The sensor sets the pace: it produces a frame every 200 ms, whether or not
+ * anyone is ready. In A4, inference and telemetry will run BELOW it, fed
+ * through a queue; if they fall behind, frames queue up (or drop, visibly)
+ * rather than the sensor read being delayed. Rate-monotonic rule of thumb:
+ * the more frequent and time-bound the job, the higher its priority.
  *
- * Build with -DSTACK_OVERFLOW_TEST=ON to add a fourth task that overflows its
- * stack on purpose (see the bottom of this file).
+ * ## Polling, not an interrupt, for "frame ready" (for now)
+ *
+ * The SATEL's INT pin is not wired on this rig, and wiring it means working
+ * next to the sensor head, which the model's accuracy depends on. So, like
+ * the Rust firmware, the task asks the sensor "ready?" over I2C every 5 ms.
+ * vTaskDelay(5) between asks means the CPU is free in between. Step 3c makes
+ * the I2C transfers themselves interrupt-driven.
  */
 
 #include "clock.h"
+#include "i2c_bus.h"
 #include "rtt.h"
 
 #include "stm32u5xx_hal.h"
 
 #include "FreeRTOS.h"
-#include "queue.h"
 #include "semphr.h"
 #include "task.h"
 
+#include "vl53l5cx_api.h"
+
 #define LED_PORT GPIOH
-#define LED_RED GPIO_PIN_6   /* LD6 */
-#define LED_GREEN GPIO_PIN_7 /* LD7 */
+#define LED_RED GPIO_PIN_6   /* LD6: lit = error, task halted */
+#define LED_GREEN GPIO_PIN_7 /* LD7: toggles on every frame */
 #define LED_ON GPIO_PIN_RESET /* active low */
 #define LED_OFF GPIO_PIN_SET
 
-/* Stack depths are in WORDS: 256 words = 1 KiB. A deliberately generous first
- * guess; the monitor task measures the real use, and the TODO says to size
- * from those numbers, not from this guess. */
-#define TICKER_STACK_WORDS 256u
-#define LED_STACK_WORDS 256u
+/* Words, not bytes. 512 words = 2 KiB for tof: a first guess with room,
+ * because the ULD's call depth is unknown until measured. The monitor will
+ * say what it really uses. */
+#define TOF_STACK_WORDS 512u
 #define MONITOR_STACK_WORDS 256u
-
-/* Higher number = more urgent (the OPPOSITE of NVIC priorities, where 0 is
- * most urgent: a classic mix-up). 0 is the idle task. */
-#define TICKER_PRIORITY 2u
-#define LED_PRIORITY 1u
+#define TOF_PRIORITY 3u
 #define MONITOR_PRIORITY 1u
 
-static QueueHandle_t tick_queue;
+#define TOF_ADDRESS_8BIT 0x52u /* ULD default; see vl53l5cx_platform.c */
+#define RANGING_HZ 5u
+#define ZONES 64u
+
+/* Target statuses the ULD documents as a valid measurement (5 = range
+ * valid, 9 = valid with large pulse). Same set as tools/compare_empty.py. */
+#define STATUS_VALID_A 5u
+#define STATUS_VALID_B 9u
+
 static SemaphoreHandle_t log_mutex;
-static TaskHandle_t ticker_handle, led_handle, monitor_handle;
+static TaskHandle_t tof_handle, monitor_handle;
 
-/* -------------------------------------------------------------------------
- * Logging: RTT shared by three tasks
- * ------------------------------------------------------------------------- */
+/* The ULD's two big structs, STATIC rather than on the task's stack:
+ * VL53L5CX_Configuration carries a ~1.4 KB scratch buffer and the results
+ * are ~1.4 KB more. On a 2 KiB task stack they would overflow it outright;
+ * as statics their size shows up in the link map, where RAM is counted,
+ * instead of as a crash. Only the tof task touches them. */
+static VL53L5CX_Configuration tof_dev;
+static VL53L5CX_ResultsData tof_results;
 
-/* rtt_write() is not safe to call from two tasks at once: it reads WrOff,
- * copies, then writes WrOff back. Preempted in between, two tasks write over
- * each other's bytes. Even where each call were safe, one log line is several
- * calls (rtt_print, rtt_print_int, rtt_println), and preemption between them
- * interleaves lines: "tick 4 at tick 5 at 2004 ms".
- *
- * A MUTEX, not a plain binary semaphore, because a mutex has priority
- * inheritance: if low-priority monitor holds it and high-priority ticker
- * wants it, monitor is temporarily raised to ticker's priority so it can
- * finish and release. Without that, a medium-priority task could keep monitor
- * from running and so block ticker indefinitely: priority inversion, the bug
- * that famously reset the Mars Pathfinder lander. */
+/* ------------------------------------------------------------------------- */
+
 static void log_lock(void) {
-    /* portMAX_DELAY: wait as long as it takes. Logging is never worth giving
-     * up on, and any wait here is one line's worth of memcpy. */
     (void)xSemaphoreTake(log_mutex, portMAX_DELAY);
 }
 
@@ -87,14 +85,20 @@ static void log_unlock(void) {
     (void)xSemaphoreGive(log_mutex);
 }
 
-/* -------------------------------------------------------------------------
- * LEDs (same as step 2a)
- * ------------------------------------------------------------------------- */
+/* One complete line under the lock: "tof: <what> (status N)". */
+static void log_status(const char *what, int status) {
+    log_lock();
+    rtt_print("tof: ");
+    rtt_print(what);
+    rtt_print(" (status ");
+    rtt_print_int(status);
+    rtt_println(")");
+    log_unlock();
+}
 
 static void leds_init(void) {
     __HAL_RCC_GPIOH_CLK_ENABLE();
     HAL_GPIO_WritePin(LED_PORT, LED_RED | LED_GREEN, LED_OFF);
-
     GPIO_InitTypeDef gpio = {0};
     gpio.Pin = LED_RED | LED_GREEN;
     gpio.Mode = GPIO_MODE_OUTPUT_PP;
@@ -103,77 +107,128 @@ static void leds_init(void) {
     HAL_GPIO_Init(LED_PORT, &gpio);
 }
 
-/* -------------------------------------------------------------------------
- * Tasks
- * ------------------------------------------------------------------------- */
+/* A task that cannot continue: red LED on, then block forever. Blocking
+ * (not spinning, not returning) keeps the rest of the system, the monitor
+ * in particular, running so the failure can be inspected. */
+static void tof_give_up(const char *what, int status) {
+    log_status(what, status);
+    HAL_GPIO_WritePin(LED_PORT, LED_RED, LED_ON);
+    for (;;) {
+        vTaskDelay(portMAX_DELAY);
+    }
+}
 
-/* Every task function has this shape: void f(void *), and it must NEVER
- * return. Returning from a task jumps to the port's prvTaskExitError, which
- * asserts. (To end a task, it deletes itself; we never do.) */
+/* ------------------------------------------------------------------------- */
 
-static void ticker_task(void *arg) {
+static void tof_task(void *arg) {
     (void)arg;
-    uint32_t count = 0u;
 
-    /* xTaskDelayUntil keeps a FIXED period: it wakes at last_wake + 500 ms,
-     * however long the loop body took. vTaskDelay(500) would wait 500 ms
-     * AFTER the body, so the period would drift by the body's run time. For
-     * the A3 sensor loop (5 Hz) that difference is the whole point. */
-    TickType_t last_wake = xTaskGetTickCount();
+    if (!i2c_bus_init()) {
+        tof_give_up("I2C1 init or bus recovery failed", -1);
+    }
+
+    tof_dev.platform.address = TOF_ADDRESS_8BIT;
+
+    uint8_t alive = 0;
+    uint8_t st = vl53l5cx_is_alive(&tof_dev, &alive);
+    if (st != 0u || alive == 0u) {
+        tof_give_up("not responding: check wiring and PWR_EN (PB0)", st);
+    }
+
+    log_status("alive; downloading firmware (~84 KB, several seconds)", 0);
+    TickType_t t0 = xTaskGetTickCount();
+    st = vl53l5cx_init(&tof_dev);
+    if (st != 0u) {
+        tof_give_up("vl53l5cx_init failed", st);
+    }
+    log_lock();
+    rtt_print("tof: init done in ");
+    rtt_print_int((int)(xTaskGetTickCount() - t0));
+    rtt_println(" ms");
+    log_unlock();
+
+    /* Resolution before frequency: the ULD checks the rate against the
+     * current resolution's maximum (15 Hz at 8x8), as fused_stream notes. */
+    st = vl53l5cx_set_resolution(&tof_dev, VL53L5CX_RESOLUTION_8X8);
+    if (st == 0u) {
+        st = vl53l5cx_set_ranging_frequency_hz(&tof_dev, RANGING_HZ);
+    }
+    if (st == 0u) {
+        st = vl53l5cx_start_ranging(&tof_dev);
+    }
+    if (st != 0u) {
+        tof_give_up("configure / start_ranging failed", st);
+    }
+    log_status("ranging, 8x8 at 5 Hz", 0);
+
+    uint32_t frame = 0;
+    TickType_t last_frame = xTaskGetTickCount();
 
     for (;;) {
-        /* Timeout 0: never block the producer. If led has fallen 4 values
-         * behind, the queue is full and this value is dropped, and we say so.
-         * The alternative, waiting, would make the fast loop as slow as the
-         * slow one, which is what a queue is meant to prevent. */
-        if (xQueueSend(tick_queue, &count, 0) != pdPASS) {
+        /* "Ready?" over I2C (a short read). Between asks the task sleeps 5 ms,
+         * so polling costs about 10% of the bus and almost none of the CPU. */
+        uint8_t ready = 0;
+        st = vl53l5cx_check_data_ready(&tof_dev, &ready);
+        if (st != 0u) {
+            tof_give_up("check_data_ready failed", st);
+        }
+        if (ready == 0u) {
+            vTaskDelay(pdMS_TO_TICKS(5));
+            continue;
+        }
+
+        TickType_t now = xTaskGetTickCount();
+        TickType_t read_start = now;
+        st = vl53l5cx_get_ranging_data(&tof_dev, &tof_results);
+        if (st != 0u) {
+            tof_give_up("get_ranging_data failed", st);
+        }
+        TickType_t read_ms = xTaskGetTickCount() - read_start;
+
+        /* Summary rather than all 64 values: count valid zones, and the
+         * distance at the four centre zones (rows 3-4, columns 3-4). With
+         * VL53L5CX_NB_TARGET_PER_ZONE = 1, zone z's target is index z. */
+        int valid = 0;
+        for (uint32_t z = 0; z < ZONES; z++) {
+            uint8_t s = tof_results.target_status[z];
+            if (tof_results.nb_target_detected[z] > 0u &&
+                (s == STATUS_VALID_A || s == STATUS_VALID_B)) {
+                valid++;
+            }
+        }
+        static const uint8_t centre[4] = {27, 28, 35, 36};
+
+        HAL_GPIO_TogglePin(LED_PORT, LED_GREEN);
+
+        /* Every 5th frame (once a second): 5 lines a second would bury the
+         * monitor's report, and the interval is printed so a skipped frame
+         * shows anyway. */
+        if (frame % 5u == 0u) {
             log_lock();
-            rtt_print("ticker: queue full, dropped ");
-            rtt_print_int((int)count);
+            rtt_print("tof: frame ");
+            rtt_print_int((int)frame);
+            rtt_print(" +");
+            rtt_print_int((int)(now - last_frame)); /* expect ~200 ms */
+            rtt_print(" ms, read ");
+            rtt_print_int((int)read_ms);
+            rtt_print(" ms, valid ");
+            rtt_print_int(valid);
+            rtt_print("/64, centre mm");
+            for (int i = 0; i < 4; i++) {
+                rtt_print(" ");
+                rtt_print_int(tof_results.distance_mm[centre[i]]);
+            }
             rtt_println("");
             log_unlock();
         }
-        count++;
-        /* pdMS_TO_TICKS converts ms to ticks: a no-op at 1 kHz, but it keeps
-         * the code right if configTICK_RATE_HZ ever changes. */
-        (void)xTaskDelayUntil(&last_wake, pdMS_TO_TICKS(500));
+        last_frame = now;
+        frame++;
     }
 }
 
-static void led_task(void *arg) {
-    (void)arg;
-    uint32_t value;
+/* ------------------------------------------------------------------------- */
 
-    for (;;) {
-        /* Blocks, using no CPU at all, until a value arrives. The queue COPIES
-         * the uint32_t in and out: no pointer is shared between the tasks,
-         * so there is nothing here that needs a lock. */
-        if (xQueueReceive(tick_queue, &value, portMAX_DELAY) != pdPASS) {
-            continue; /* cannot happen with portMAX_DELAY and INCLUDE_vTaskSuspend */
-        }
-
-        int even = (value % 2u) == 0u;
-        HAL_GPIO_WritePin(LED_PORT, LED_RED, even ? LED_ON : LED_OFF);
-        HAL_GPIO_WritePin(LED_PORT, LED_GREEN, even ? LED_OFF : LED_ON);
-
-        log_lock();
-        rtt_print("led: tick ");
-        rtt_print_int((int)value);
-        rtt_print(" at ");
-        rtt_print_int((int)xTaskGetTickCount()); /* kernel tick, 1 ms */
-        rtt_print(" ms (HAL ");
-        rtt_print_int((int)HAL_GetTick()); /* TIM6 tick: should agree */
-        rtt_println(" ms)");
-        log_unlock();
-    }
-}
-
-/* One line: "  name     used N of M words". */
 static void report_stack(const char *name, TaskHandle_t task, uint32_t depth_words) {
-    /* The high-water mark is the LEAST free stack ever seen, in words. The
-     * kernel fills each stack with 0xA5 at creation; this counts how much of
-     * that pattern is still untouched at the bottom. So it only knows about
-     * code paths that have actually run: run every path before trusting it. */
     UBaseType_t free_words = uxTaskGetStackHighWaterMark(task);
     rtt_print("  ");
     rtt_print(name);
@@ -186,69 +241,25 @@ static void report_stack(const char *name, TaskHandle_t task, uint32_t depth_wor
 
 static void monitor_task(void *arg) {
     (void)arg;
-
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(5000)); /* a plain delay is fine: no fixed rate needed */
-
+        vTaskDelay(pdMS_TO_TICKS(5000));
         log_lock();
         rtt_println("monitor: stack use (peak):");
-        report_stack("ticker ", ticker_handle, TICKER_STACK_WORDS);
-        report_stack("led    ", led_handle, LED_STACK_WORDS);
+        report_stack("tof    ", tof_handle, TOF_STACK_WORDS);
         report_stack("monitor", monitor_handle, MONITOR_STACK_WORDS);
         report_stack("idle   ", xTaskGetIdleTaskHandle(), configMINIMAL_STACK_SIZE);
         rtt_print("  heap free now ");
         rtt_print_int((int)xPortGetFreeHeapSize());
         rtt_print(" B, lowest ever ");
         rtt_print_int((int)xPortGetMinimumEverFreeHeapSize());
-        rtt_print(" B of ");
-        rtt_print_int((int)configTOTAL_HEAP_SIZE);
-        rtt_println("");
+        rtt_println(" B");
         log_unlock();
     }
 }
 
-#ifdef STACK_OVERFLOW_TEST
-/* Recurses with a 64-byte local array per call until it runs off the end of
- * its 128-word (512 B) stack. Expected on this core: the M33's hardware stack
- * limit (PSPLIM, set by the port per task) faults at the first write past the
- * end, so HardFault_Handler below reports CFSR with STKOF set (bit 20). The
- * software check (configCHECK_FOR_STACK_OVERFLOW 2) only runs at a context
- * switch, so on a part without PSPLIM it would be the hook that fires. */
-static volatile uint32_t sink;
-
-/* GCC rightly spots that this never ends (-Winfinite-recursion). It is the
- * point, so the warning is switched off for this one function only. */
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Winfinite-recursion"
-static void recurse(uint32_t depth) {
-    volatile uint8_t buffer[64];
-    buffer[0] = (uint8_t)depth;
-    sink += buffer[0];
-    recurse(depth + 1u);
-    sink += buffer[63]; /* work after the call stops it becoming a loop */
-}
-#pragma GCC diagnostic pop
-
-static void overflow_task(void *arg) {
-    (void)arg;
-    vTaskDelay(pdMS_TO_TICKS(3000)); /* let the normal output start first */
-    log_lock();
-    rtt_println("overflow: recursing until the stack runs out...");
-    log_unlock();
-    recurse(0u);
-    for (;;) {
-    }
-}
-#endif
-
 /* -------------------------------------------------------------------------
- * Hooks: where the kernel reports that something is badly wrong
+ * Hooks (unchanged from step 2b; see there for the reasoning)
  * ------------------------------------------------------------------------- */
-
-/* All three stop the system. There is no recovering from a corrupted stack
- * or heap, and carrying on hides the bug. Interrupts off first, so nothing
- * else runs and overwrites the evidence; RTT still works with interrupts off,
- * because it is only memory writes. */
 
 static void halt(void) {
     __disable_irq();
@@ -256,9 +267,6 @@ static void halt(void) {
     }
 }
 
-/* configCHECK_FOR_STACK_OVERFLOW: called at a context switch if the outgoing
- * task's stack pointer is past its stack, or the guard pattern at the end has
- * been written over. */
 void vApplicationStackOverflowHook(TaskHandle_t task, char *task_name) {
     (void)task;
     __disable_irq();
@@ -267,16 +275,12 @@ void vApplicationStackOverflowHook(TaskHandle_t task, char *task_name) {
     halt();
 }
 
-/* configUSE_MALLOC_FAILED_HOOK: pvPortMalloc ran out of heap (here, only
- * xTaskCreate / xQueueCreate allocate). */
 void vApplicationMallocFailedHook(void) {
     __disable_irq();
     rtt_println("\r\n*** MALLOC FAILED: configTOTAL_HEAP_SIZE too small");
     halt();
 }
 
-/* configASSERT (FreeRTOSConfig.h): a kernel precondition failed. The most
- * likely one on this board, later: an ISR above priority 5 calling FromISR. */
 void freertos_assert_failed(const char *file, int line) {
     __disable_irq();
     rtt_print("\r\n*** configASSERT failed: ");
@@ -287,11 +291,8 @@ void freertos_assert_failed(const char *file, int line) {
     halt();
 }
 
-/* Replaces the startup file's weak Default_Handler (a silent infinite loop)
- * for HardFault, so a crash says what kind it was. CFSR (Configurable Fault
- * Status Register) holds the reason bits: e.g. bit 20 STKOF = stack limit hit,
- * bit 17 INVSTATE, bit 16 UNDEFINSTR, bits 0-7 memory faults, 8-15 bus
- * faults. Look the value up in the Cortex-M33 Generic User Guide. */
+/* probe-rs halts on the fault before this prints; read CFSR at 0xE000ED28
+ * directly in that case (NOTES, step 2b). Without a debugger it does print. */
 void HardFault_Handler(void) {
     rtt_print("\r\n*** HardFault, CFSR=");
     rtt_print_hex(SCB->CFSR);
@@ -301,15 +302,10 @@ void HardFault_Handler(void) {
     halt();
 }
 
-/* -------------------------------------------------------------------------
- * main: set up, create, hand over
- * ------------------------------------------------------------------------- */
+/* ------------------------------------------------------------------------- */
 
 static void create_or_halt(TaskFunction_t fn, const char *name, uint32_t stack_words,
                            UBaseType_t priority, TaskHandle_t *handle) {
-    /* xTaskCreate allocates the stack and the task control block from the
-     * FreeRTOS heap; it fails only if that heap is too small. Checked, not
-     * assumed: an unchecked failure is a task that silently never runs. */
     if (xTaskCreate(fn, name, (configSTACK_DEPTH_TYPE)stack_words, NULL, priority, handle) !=
         pdPASS) {
         rtt_print("xTaskCreate failed: ");
@@ -319,47 +315,37 @@ static void create_or_halt(TaskFunction_t fn, const char *name, uint32_t stack_w
 }
 
 int main(void) {
-    HAL_Init();    /* NVIC grouping; HAL tick on TIM6 (hal_timebase_tim6.c) */
-    clock_init();  /* 160 MHz; must precede the scheduler: the port reads
-                      SystemCoreClock once, to program SysTick */
+    HAL_Init();
+    clock_init();
     icache_init();
     rtt_init();
     leds_init();
 
     rtt_println("");
-    rtt_println("freertos-u585 - step 2b: FreeRTOS, three tasks, a queue, a mutex");
+    rtt_println("freertos-u585 - step 3a: VL53L5CX under FreeRTOS");
     rtt_print("  SystemCoreClock: ");
     rtt_print_int((int)SystemCoreClock);
-    rtt_println(" Hz");
-    rtt_print("  FreeRTOS ");
-    rtt_println(tskKERNEL_VERSION_NUMBER);
+    rtt_print(" Hz, FreeRTOS ");
+    rtt_print(tskKERNEL_VERSION_NUMBER);
+    rtt_print(", ULD ");
+    rtt_println(VL53L5CX_API_REVISION);
     rtt_println("");
 
-    /* Created before the tasks that use them, and before the scheduler: then
-     * no task can ever see a NULL handle. Both come from the FreeRTOS heap. */
-    tick_queue = xQueueCreate(4, sizeof(uint32_t)); /* 4 slots, copied by value */
     log_mutex = xSemaphoreCreateMutex();
-    if (tick_queue == NULL || log_mutex == NULL) {
-        rtt_println("queue/mutex create failed");
+    if (log_mutex == NULL) {
+        rtt_println("mutex create failed");
         halt();
     }
-    vQueueAddToRegistry(tick_queue, "tick_queue"); /* named in debugger views */
 
-    create_or_halt(ticker_task, "ticker", TICKER_STACK_WORDS, TICKER_PRIORITY, &ticker_handle);
-    create_or_halt(led_task, "led", LED_STACK_WORDS, LED_PRIORITY, &led_handle);
-    create_or_halt(monitor_task, "monitor", MONITOR_STACK_WORDS, MONITOR_PRIORITY, &monitor_handle);
-#ifdef STACK_OVERFLOW_TEST
-    create_or_halt(overflow_task, "overflow", 128u, 1u, NULL);
-#endif
+    /* Nothing touches I2C here: the bus is set up inside the tof task,
+     * because its power-up wait and the ULD's waits use vTaskDelay, which
+     * only works once the scheduler runs. */
+    create_or_halt(tof_task, "tof", TOF_STACK_WORDS, TOF_PRIORITY, &tof_handle);
+    create_or_halt(monitor_task, "monitor", MONITOR_STACK_WORDS, MONITOR_PRIORITY,
+                   &monitor_handle);
 
-    /* Starts SysTick, creates the idle task, and jumps into the highest-
-     * priority ready task (ticker). It does not return while the scheduler
-     * runs. Before this line there is one thread of execution (main); after
-     * it, main's stack is never used again (the port reuses MSP for
-     * interrupts). */
     vTaskStartScheduler();
 
-    /* Only reached if the idle task could not be created: heap too small. */
     rtt_println("vTaskStartScheduler returned: heap too small for idle task");
     halt();
 }
