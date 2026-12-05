@@ -14,23 +14,26 @@ then this becomes the main effort. The flagship has right of way.
       drop), built as its own `stm32_hal` library with ST's warnings
       silenced; `src/stm32u5xx_hal_conf.h` enables CORTEX, RCC, PWR, FLASH,
       GPIO, ICACHE (+ EXTI, DMA). Compiles; nothing calls it yet.
-- [ ] Rewrite the LED blink to go through `HAL_GPIO_*` instead of direct
-      register writes. Keep the register version in git history — the diff
+- [~] Rewrite the LED blink to go through `HAL_GPIO_*` instead of direct
+      register writes. *Written 2026-12-05 (f73c54e), not yet flashed.* Keep the register version in git history — the diff
       between them is the whole point of the exercise.
-- [ ] Configure the clock tree properly: 160 MHz to match the Rust firmware.
+- [~] *Written, not yet flashed (`src/clock.c`): expect RTT to print
+      SystemCoreClock 160000000 and ticks 500 ms apart.* Configure the clock tree properly: 160 MHz to match the Rust firmware.
       Right now `SystemCoreClock` is 4 MHz, the boot default. Any later
       comparison of the two implementations is meaningless until they run at
       the same speed.
-- [ ] Set up SysTick and replace `crude_delay` with a real millisecond tick.
-- [ ] Turn on ICACHE, as the Rust firmware does (`clock::enable_icache`).
+- [~] Set up SysTick and replace `crude_delay` with a real millisecond tick.
+      *Written (HAL_Delay on SysTick), not yet flashed.*
+- [~] *Written (`icache_init`), not yet flashed.* Turn on ICACHE, as the Rust firmware does (`clock::enable_icache`).
       Without it the inference comparison measures flash wait states.
 
 ## A2 (cont.) — FreeRTOS
 
 - [x] ~~Vendor the kernel; use the **`ARM_CM33_NTZ`** port (non-TrustZone).~~
       2026-12-05: V11.3.3, only the files this board uses (core, include,
-      `portable/GCC/ARM_CM33_NTZ/non_secure`, `heap_4`). **Not in the build
-      yet** — it needs `FreeRTOSConfig.h` first.
+      `portable/GCC/ARM_CM33_NTZ/non_secure`, `heap_4`). `src/FreeRTOSConfig.h`
+      written; the kernel compiles against it with no warnings, but is
+      not linked into the firmware until step 2b.
 - [ ] **Decide the HAL timebase before FreeRTOS goes in.** HAL_Init() takes
       SysTick for `HAL_GetTick()`/`HAL_Delay()`, and the FreeRTOS port wants
       SysTick for the kernel tick. The usual answer is to move the HAL's tick

@@ -103,6 +103,34 @@ target_compile_definitions(stm32_hal PUBLIC STM32U585xx USE_HAL_DRIVER)
 target_compile_options(stm32_hal PRIVATE -w)
 
 # ---------------------------------------------------------------------------
+# FreeRTOS kernel (vendor/freertos_kernel, V11.3.3)
+# ---------------------------------------------------------------------------
+#
+# Built, but NOT yet linked into the firmware: it is compiled now so that
+# src/FreeRTOSConfig.h is checked by the port's own #error guards before any
+# of it reaches the board. Step 2b adds it to target_link_libraries below.
+# Unlike the HAL, the kernel is held to this project's warnings.
+
+set(RTOS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/vendor/freertos_kernel)
+set(RTOS_PORT ${RTOS_DIR}/portable/GCC/ARM_CM33_NTZ/non_secure)
+add_library(freertos_kernel STATIC
+    ${RTOS_DIR}/tasks.c
+    ${RTOS_DIR}/queue.c
+    ${RTOS_DIR}/list.c
+    ${RTOS_DIR}/timers.c
+    ${RTOS_DIR}/event_groups.c
+    ${RTOS_DIR}/stream_buffer.c
+    ${RTOS_PORT}/port.c
+    ${RTOS_PORT}/portasm.c
+    ${RTOS_DIR}/portable/MemMang/heap_4.c
+)
+target_include_directories(freertos_kernel PUBLIC
+    src                      # FreeRTOSConfig.h
+    ${RTOS_DIR}/include
+    ${RTOS_PORT}
+)
+
+# ---------------------------------------------------------------------------
 # Sources
 # ---------------------------------------------------------------------------
 
