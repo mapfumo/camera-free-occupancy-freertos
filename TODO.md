@@ -59,12 +59,19 @@ then this becomes the main effort. The flagship has right of way.
 
 ## A3 — sensors under FreeRTOS
 
-- [ ] VL53L5CX ULD under FreeRTOS. The platform layer already exists in Rust
+- [x] *Step 3a, 2026-12-06: runs on the board (see NOTES).* VL53L5CX ULD under FreeRTOS. The platform layer already exists in Rust
       in the flagship — this is the C equivalent, and comparing the two is
       worth writing up.
-- [ ] Priority-inheriting mutex on the shared I2C bus.
-- [ ] Frame-ready via task notification or `xQueueSendFromISR`, not a polled
-      flag.
+- [~] Priority-inheriting mutex on the shared I2C bus. *In `i2c_bus.c`
+      since 3a; exercised for real once the AMG8833 task shares it (3b).*
+- [ ] **3b:** AMG8833 driver in C (`../coworkos/firmware/src/amg8833.rs`
+      is the reference; address 0x69 on this rig, probe both), its own task.
+- [ ] **3c:** Frame-ready via task notification or `xQueueSendFromISR`, not a polled
+      flag. *The SATEL's INT pin is not wired and stays that way (wiring
+      means working at the head). Instead: interrupt-driven I2C
+      (HAL_I2C_Mem_Read_IT) with the completion callback notifying the
+      task. Same FromISR + NVIC-priority lesson, and it removes the 123 ms
+      per frame the CPU now spends spinning on the bus (62% of each 200 ms).*
 - [ ] Start the comparison notes while both designs are fresh, not at A4.
 
 ## Housekeeping

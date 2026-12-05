@@ -147,3 +147,42 @@ Worked first flash: three tasks, a queue, a mutex.
   the exception (vector catch) and shows `HardFault_Handler` as frame 0. Read
   the reason directly instead: `probe-rs read --chip STM32U585AIIx b32
   0xE000ED28 1` (CFSR), `0xE000ED2C` (HFSR). They hold until reset.
+
+---
+
+## Step 3a — VL53L5CX under FreeRTOS (2026-12-06)
+
+Worked first flash, on the rig's own sensor (board A, firmware swapped for
+the session; `fused_stream` flashed back after).
+
+- **Firmware download (`vl53l5cx_init`): 7.8 s** at 100 kHz. The ULD's waits
+  are `vTaskDelay` here, so the CPU is free during them; the transfers
+  themselves still spin (below).
+- **Frames every 194-199 ms** (5 Hz, jittering by the 5 ms poll interval).
+- **`get_ranging_data`: 123 ms per frame**, matching the ~130 ms estimate for
+  ~1.4 KB at 100 kHz. With polled (blocking) HAL transfers, that is **62% of
+  every 200 ms spent busy-waiting** on I2C. Nothing else needs the CPU yet,
+  but inference (8.2 ms) and telemetry will. This is the number step 3c
+  should move. (The Rust firmware has the same property: its I2C is
+  `new_blocking`.)
+- **Plausible data:** 38-44 of 64 zones valid, centre zones 0.8-2.1 m, same
+  scene as the training data. First frame after start: 0/64 valid, normal.
+- **Stacks:** tof 204 of 512 words at peak (the ULD's call depth). Monitor
+  24, idle 22. Heap 28,656 B free of 32,768.
+- **Size:** 115 KB flash (84 KB of it the sensor firmware blob inside the
+  ULD), 40 KB RAM.
+
+Differences from the Rust version worth writing up:
+
+- **No address shift.** The ULD and the HAL both use the 8-bit address
+  (0x52); Embassy wants 7-bit (0x29), so `platform.rs` shifts.
+- **No write chunking.** `HAL_I2C_Mem_Write` sends the register address
+  itself and handles >255 bytes with hardware reloads; `platform.rs` builds
+  256-byte buffers because its write wants address + data in one slice.
+- **`WaitMs` yields.** `vTaskDelay` gives the CPU to other tasks;
+  `platform.rs` uses `block_for`, which spins.
+- **Init must run in a task.** Because `WaitMs` is `vTaskDelay`, no ULD call
+  may happen before `vTaskStartScheduler`. The bus set-up moved into the
+  task for the same reason.
+- **The ULD's structs are static,** not on the task stack: ~2.8 KB together,
+  which would overflow a 2 KiB stack outright.
