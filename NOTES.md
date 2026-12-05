@@ -186,3 +186,63 @@ Differences from the Rust version worth writing up:
   task for the same reason.
 - **The ULD's structs are static,** not on the task stack: ~2.8 KB together,
   which would overflow a 2 KiB stack outright.
+
+## Step 3b — AMG8833 as a second task on the shared bus (2026-12-06)
+
+`src/amg8833.{h,c}`: the C port of coworkos `amg8833.rs`. Same registers,
+same centidegree units, same datasheet reading of the two number formats
+(pixels two's complement, thermistor sign-and-magnitude). The conversions are
+`static inline` in the header so `tests/test_amg8833.c` runs them on the PC:
+
+    gcc -std=c11 -Wall -Wextra -Werror -I src tests/test_amg8833.c -o build/test_amg8833 && build/test_amg8833
+
+13 checks pass, including the saturation case that was a real bug in the
+Rust version (2047 x 25 does not fit int16). The Rust tests still cannot
+run (the crate only builds for Cortex-M); here the maths is reachable.
+
+Tasks: tof (3) starts the bus, then creates thermal (2), which probes
+0x68/0x69 and reads at 10 Hz with `xTaskDelayUntil` into a **one-slot
+mailbox** (`xQueueOverwrite` / `xQueuePeek`). tof peeks the newest thermal
+frame the moment its own frame is ready (before its 123 ms read, as
+fused_stream reads the AMG first). `i2c_bus` now records, per device, how
+long each transfer waited for the mutex; the monitor prints and resets it.
+
+**On the board** (two runs, 40 s and 30 s, identical numbers):
+
+- AMG8833 found at 0x69 first try; ToF init 7852 ms, read 122–123 ms, 35–43
+  valid zones: same as 3a, the second task cost the ToF nothing.
+- Thermal: 25.5–30.0 C across the frame, die 32.4 C. Paired frames 4–63 ms
+  old when the ToF frame is ready.
+- Stacks: tof 198/512, thermal 102/256, monitor 38/256. Heap 27,288 B free
+  (3a: 28,656; the difference is thermal's TCB + stack + the mailbox).
+  117.6 KB flash, 40.4 KB RAM.
+- Bus waits per 5 s: **tof ~350 transfers, ~51 waited, longest 9–10 ms**.
+  **thermal ~102 transfers, 0 waited.**
+- Thermal frames: longest gap **187 ms** (ideal 100) in steady state, and
+  **7325 ms** during the ToF's firmware download: no thermal frames at all
+  for 7 s. ~2.2 periods a second start late.
+
+### The finding: with polled I2C, the cost is starvation, not contention
+
+The thermal task never waits for the mutex, yet loses most of a period on
+every ToF frame. The reason is the polled transfer: during its 123 ms read
+the tof task does not block, it spins, and at priority 3 it keeps the CPU.
+Thermal (priority 2) is Ready but never runs, so it never gets as far as
+asking for the bus. The lock is not what keeps it out; the scheduler is.
+The 7 s gap at start-up is the same thing, for the 84 KB download.
+
+The other direction shows the mutex working as designed. When tof wakes
+from its 5 ms poll delay while thermal is mid-transfer (12 ms), tof
+preempts it, finds the mutex taken and blocks; priority inheritance lifts
+thermal to 3 until it gives the mutex back. tof's longest wait, 9–10 ms,
+is bounded by one thermal transfer, which is what inheritance promises.
+
+Prediction for 3c (interrupt-driven I2C): tof will BLOCK during its read,
+so thermal will run, reach the mutex, and wait. The cost should move from
+"thermal gap 187 ms, 0 mutex waits" to "thermal mutex waits up to ~123 ms"
+with the CPU free in between. The bus is just as busy; the CPU is not. The
+gap may not shrink at all: 100 kHz and 1.4 KB per ToF frame set the floor.
+
+Small things: `rtt_print_hex` prints its own `0x` and 8 digits (the first
+run printed `0x0x00000069`). `cc` in this shell is an alias for cargo; use
+`gcc` for host builds.

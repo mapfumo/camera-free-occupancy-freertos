@@ -1,16 +1,37 @@
 /**
  * @file main.c
- * @brief Step 3a of the FreeRTOS satellite: the VL53L5CX under FreeRTOS, in C.
+ * @brief Step 3b of the FreeRTOS satellite: VL53L5CX + AMG8833, two tasks, one bus.
  *
- * Two tasks:
+ * Three tasks:
  *
- *   tof     (priority 3)  powers the sensor, downloads its firmware, then
- *                          reads an 8x8 frame at 5 Hz and logs a summary
- *   monitor (priority 1)  every 5 s, stack high-water marks and heap
+ *   tof     (priority 3)  powers the bus and the ToF, downloads its firmware,
+ *                          starts the thermal task, then reads an 8x8 frame at
+ *                          5 Hz and logs it paired with the latest thermal frame
+ *   thermal (priority 2)  finds and starts the AMG8833, then reads it at 10 Hz
+ *                          into a one-slot mailbox queue
+ *   monitor (priority 1)  every 5 s: stacks, heap, and how long each sensor
+ *                          waited for the shared bus
  *
- * Same sensor, same ULD (2.0.0), same bus speed and polling scheme as
- * coworkos's `fused_stream`, minus the AMG8833 (3b) and the model (A4).
- * Step 2b (commit c9f6adb) has the tasks-and-queue exercise this replaces.
+ * Same sensors, ULD (2.0.0), bus speed and polling as coworkos's
+ * `fused_stream`, minus the model (A4). Step 3a (commit 6ed4a75) had
+ * the ToF alone; step 2b (c9f6adb) the tasks-and-queue exercise.
+ *
+ * ## One bus, two tasks
+ *
+ * fused_stream reads the two sensors one after the other in a single loop
+ * (thermal first, then ToF), so they can never collide. Here each sensor has
+ * its own task and its own rate, and i2c_bus's mutex makes them take turns.
+ * The cost is waiting: while transfers are polled, a ToF frame read holds the
+ * bus ~123 ms, so a thermal read that comes due then waits for it. The
+ * monitor reports those waits; step 3c is measured against them.
+ *
+ * ## The mailbox: a queue of length 1
+ *
+ * The ToF loop wants "the newest thermal frame", not every frame. A queue
+ * holding one item, written with xQueueOverwrite (never blocks, replaces
+ * what is there) and read with xQueuePeek (copies, leaves it there), is
+ * FreeRTOS's standard mailbox. The copy is the point: each task works on its
+ * own copy, so nothing is shared and nothing can tear.
  *
  * ## Why the sensor task has the highest priority
  *
@@ -36,8 +57,11 @@
 #include "stm32u5xx_hal.h"
 
 #include "FreeRTOS.h"
+#include "queue.h"
 #include "semphr.h"
 #include "task.h"
+
+#include "amg8833.h"
 
 #include "vl53l5cx_api.h"
 
@@ -52,8 +76,13 @@
  * say what it really uses. */
 #define TOF_STACK_WORDS 512u
 #define MONITOR_STACK_WORDS 256u
+#define THERMAL_STACK_WORDS 256u
 #define TOF_PRIORITY 3u
+#define THERMAL_PRIORITY 2u /* below tof: the ToF sets the system's pace */
 #define MONITOR_PRIORITY 1u
+
+#define THERMAL_PERIOD_MS 100u /* the sensor's own 10 Hz */
+#define AMG_ATTEMPTS 3u        /* as fused_stream */
 
 #define TOF_ADDRESS_8BIT 0x52u /* ULD default; see vl53l5cx_platform.c */
 #define RANGING_HZ 5u
@@ -65,7 +94,24 @@
 #define STATUS_VALID_B 9u
 
 static SemaphoreHandle_t log_mutex;
-static TaskHandle_t tof_handle, monitor_handle;
+static TaskHandle_t tof_handle, thermal_handle, monitor_handle;
+
+/* One thermal frame as it travels through the mailbox (~140 bytes; the
+ * queue copies it in and out). */
+typedef struct {
+    uint32_t seq;      /* frames read since start */
+    TickType_t tick;   /* when the read finished */
+    int16_t die_centi; /* sensor thermistor */
+    int16_t px[AMG8833_PIXELS];
+} thermal_frame_t;
+
+static QueueHandle_t thermal_mailbox;
+
+/* Written by the thermal task only; read by the monitor. Aligned 32-bit
+ * loads and stores are single instructions on the M33, so no lock. */
+static volatile uint16_t amg_addr8;     /* 0 until found */
+static volatile uint32_t thermal_late;   /* periods that started late */
+static volatile uint32_t thermal_max_gap; /* longest ms between frames; monitor resets */
 
 /* The ULD's two big structs, STATIC rather than on the task's stack:
  * VL53L5CX_Configuration carries a ~1.4 KB scratch buffer and the results
@@ -85,15 +131,31 @@ static void log_unlock(void) {
     (void)xSemaphoreGive(log_mutex);
 }
 
-/* One complete line under the lock: "tof: <what> (status N)". */
-static void log_status(const char *what, int status) {
+/* One complete line under the lock: "<who>: <what> (status N)". */
+static void log_status_from(const char *who, const char *what, int status) {
     log_lock();
-    rtt_print("tof: ");
+    rtt_print(who);
+    rtt_print(": ");
     rtt_print(what);
     rtt_print(" (status ");
     rtt_print_int(status);
     rtt_println(")");
     log_unlock();
+}
+
+static void log_status(const char *what, int status) {
+    log_status_from("tof", what, status);
+}
+
+/* 2537 -> "25.37". By hand, because there is no printf (see rtt.h). */
+static void print_centi(int centi) {
+    if (centi < 0) {
+        rtt_print("-");
+        centi = -centi;
+    }
+    rtt_print_int(centi / 100);
+    rtt_print(centi % 100 < 10 ? ".0" : ".");
+    rtt_print_int(centi % 100);
 }
 
 static void leds_init(void) {
@@ -110,11 +172,73 @@ static void leds_init(void) {
 /* A task that cannot continue: red LED on, then block forever. Blocking
  * (not spinning, not returning) keeps the rest of the system, the monitor
  * in particular, running so the failure can be inspected. */
-static void tof_give_up(const char *what, int status) {
-    log_status(what, status);
+static void give_up(const char *who, const char *what, int status) {
+    log_status_from(who, what, status);
     HAL_GPIO_WritePin(LED_PORT, LED_RED, LED_ON);
     for (;;) {
         vTaskDelay(portMAX_DELAY);
+    }
+}
+
+static void tof_give_up(const char *what, int status) {
+    give_up("tof", what, status);
+}
+
+/* -------------------------------------------------------------------------
+ * thermal task
+ * ------------------------------------------------------------------------- */
+
+static void thermal_task(void *arg) {
+    (void)arg;
+
+    /* Started by tof right after i2c_bus_init, so its first transfers land
+     * in the middle of the ToF's firmware download: the bus is shared from
+     * the first moment, and the first monitor report shows what that costs. */
+    uint16_t addr8 = 0;
+    bool found = false;
+    for (uint32_t attempt = 1; attempt <= AMG_ATTEMPTS && !found; attempt++) {
+        found = amg8833_probe(&addr8);
+        if (!found) {
+            log_status_from("thermal", "no AMG8833 at 0x68/0x69, retrying", (int)attempt);
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+    }
+    if (!found) {
+        give_up("thermal", "no AMG8833: check its 3.3 V wire (CLAUDE.md)", -1);
+    }
+    if (!amg8833_init(addr8)) {
+        give_up("thermal", "AMG8833 init failed", -1);
+    }
+    amg_addr8 = addr8;
+    log_lock();
+    rtt_print("thermal: AMG8833 at ");
+    rtt_print_hex(addr8 >> 1); /* 7-bit, as the datasheet and fused_stream say it */
+    rtt_println(", 10 Hz");
+    log_unlock();
+
+    /* Static: only this task touches it, and it keeps 140 bytes off the
+     * 1 KiB stack. */
+    static thermal_frame_t frame;
+    TickType_t wake = xTaskGetTickCount();
+
+    for (;;) {
+        /* xTaskDelayUntil, not vTaskDelay: a fixed 100 ms grid however long
+         * the read took. It returns pdFALSE when the next slot has already
+         * passed, i.e. this period started late (it waited for the bus). */
+        if (xTaskDelayUntil(&wake, pdMS_TO_TICKS(THERMAL_PERIOD_MS)) == pdFALSE) {
+            thermal_late++;
+        }
+        if (!amg8833_read_frame(addr8, frame.px) ||
+            !amg8833_read_thermistor(addr8, &frame.die_centi)) {
+            give_up("thermal", "AMG8833 read failed", -1);
+        }
+        TickType_t done = xTaskGetTickCount();
+        if (frame.seq > 0u && (uint32_t)(done - frame.tick) > thermal_max_gap) {
+            thermal_max_gap = (uint32_t)(done - frame.tick); /* ideal: 100 */
+        }
+        frame.tick = done;
+        frame.seq++;
+        (void)xQueueOverwrite(thermal_mailbox, &frame); /* never blocks */
     }
 }
 
@@ -125,6 +249,13 @@ static void tof_task(void *arg) {
 
     if (!i2c_bus_init()) {
         tof_give_up("I2C1 init or bus recovery failed", -1);
+    }
+
+    /* The bus now exists: the thermal task can start. Created here rather
+     * than in main() so it cannot touch the bus before it is set up. */
+    if (xTaskCreate(thermal_task, "thermal", THERMAL_STACK_WORDS, NULL, THERMAL_PRIORITY,
+                    &thermal_handle) != pdPASS) {
+        tof_give_up("xTaskCreate(thermal) failed", -1);
     }
 
     tof_dev.platform.address = TOF_ADDRESS_8BIT;
@@ -178,6 +309,14 @@ static void tof_task(void *arg) {
         }
 
         TickType_t now = xTaskGetTickCount();
+
+        /* Pair BEFORE the ToF read: "now" is when the ToF frame was ready, so
+         * the newest thermal frame at this moment is the closest match. The
+         * read below takes ~123 ms, and the thermal frame would only age.
+         * Same reasoning as fused_stream reading the AMG first. */
+        static thermal_frame_t paired; /* tof task only */
+        bool have_thermal = xQueuePeek(thermal_mailbox, &paired, 0) == pdTRUE;
+
         TickType_t read_start = now;
         st = vl53l5cx_get_ranging_data(&tof_dev, &tof_results);
         if (st != 0u) {
@@ -219,6 +358,30 @@ static void tof_task(void *arg) {
                 rtt_print_int(tof_results.distance_mm[centre[i]]);
             }
             rtt_println("");
+            if (have_thermal) {
+                int lo = paired.px[0], hi = paired.px[0];
+                for (uint32_t i = 1; i < AMG8833_PIXELS; i++) {
+                    if (paired.px[i] < lo) {
+                        lo = paired.px[i];
+                    }
+                    if (paired.px[i] > hi) {
+                        hi = paired.px[i];
+                    }
+                }
+                rtt_print("      thermal #");
+                rtt_print_int((int)paired.seq);
+                rtt_print(" age ");
+                rtt_print_int((int)(now - paired.tick));
+                rtt_print(" ms, range ");
+                print_centi(lo);
+                rtt_print("..");
+                print_centi(hi);
+                rtt_print(" C, die ");
+                print_centi(paired.die_centi);
+                rtt_println(" C");
+            } else {
+                rtt_println("      thermal: none yet");
+            }
             log_unlock();
         }
         last_frame = now;
@@ -239,6 +402,23 @@ static void report_stack(const char *name, TaskHandle_t task, uint32_t depth_wor
     rtt_println(" words");
 }
 
+/* Prints one device's mutex-wait window, fetched beforehand (see monitor). */
+static void report_bus_waits(const char *name, bool have, const i2c_wait_stats_t *w) {
+    rtt_print("  ");
+    rtt_print(name);
+    if (!have) {
+        rtt_println(" no transfers yet");
+        return;
+    }
+    rtt_print(" ");
+    rtt_print_int((int)w->transfers);
+    rtt_print(" transfers, ");
+    rtt_print_int((int)w->waited);
+    rtt_print(" waited, longest ");
+    rtt_print_int((int)w->max_wait_ms);
+    rtt_println(" ms");
+}
+
 static void monitor_task(void *arg) {
     (void)arg;
     for (;;) {
@@ -246,6 +426,9 @@ static void monitor_task(void *arg) {
         log_lock();
         rtt_println("monitor: stack use (peak):");
         report_stack("tof    ", tof_handle, TOF_STACK_WORDS);
+        if (thermal_handle != NULL) {
+            report_stack("thermal", thermal_handle, THERMAL_STACK_WORDS);
+        }
         report_stack("monitor", monitor_handle, MONITOR_STACK_WORDS);
         report_stack("idle   ", xTaskGetIdleTaskHandle(), configMINIMAL_STACK_SIZE);
         rtt_print("  heap free now ");
@@ -253,6 +436,26 @@ static void monitor_task(void *arg) {
         rtt_print(" B, lowest ever ");
         rtt_print_int((int)xPortGetMinimumEverFreeHeapSize());
         rtt_println(" B");
+        log_unlock();
+
+        /* Fetch the stats BEFORE taking the log lock: they take the bus
+         * mutex, and holding one lock while waiting up to 123 ms for another
+         * would stall every task that wants to print (tof included). Rule:
+         * never wait for a lock while holding one, unless you must. */
+        i2c_wait_stats_t tof_w, amg_w;
+        bool have_tof = i2c_bus_wait_stats(TOF_ADDRESS_8BIT, &tof_w);
+        uint16_t amg = amg_addr8;
+        bool have_amg = amg != 0u && i2c_bus_wait_stats(amg, &amg_w);
+        log_lock();
+        rtt_println("monitor: bus waits, last 5 s:");
+        report_bus_waits("tof    ", have_tof, &tof_w);
+        report_bus_waits("thermal", have_amg, &amg_w);
+        rtt_print("  thermal: longest gap between frames ");
+        rtt_print_int((int)thermal_max_gap);
+        rtt_print(" ms (ideal 100), periods started late ");
+        rtt_print_int((int)thermal_late);
+        rtt_println(" (total)");
+        thermal_max_gap = 0; /* a racy reset can lose one sample; fine for a gauge */
         log_unlock();
     }
 }
@@ -322,7 +525,7 @@ int main(void) {
     leds_init();
 
     rtt_println("");
-    rtt_println("freertos-u585 - step 3a: VL53L5CX under FreeRTOS");
+    rtt_println("freertos-u585 - step 3b: VL53L5CX + AMG8833, two tasks, one bus");
     rtt_print("  SystemCoreClock: ");
     rtt_print_int((int)SystemCoreClock);
     rtt_print(" Hz, FreeRTOS ");
@@ -332,8 +535,9 @@ int main(void) {
     rtt_println("");
 
     log_mutex = xSemaphoreCreateMutex();
-    if (log_mutex == NULL) {
-        rtt_println("mutex create failed");
+    thermal_mailbox = xQueueCreate(1, sizeof(thermal_frame_t));
+    if (log_mutex == NULL || thermal_mailbox == NULL) {
+        rtt_println("mutex / mailbox create failed");
         halt();
     }
 

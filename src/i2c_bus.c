@@ -172,6 +172,69 @@ bool i2c_bus_init(void) {
  * Transfers
  * --------------------------------------------------------------------------- */
 
+/* ---------------------------------------------------------------------------
+ * Wait-time bookkeeping (step 3b)
+ * ---------------------------------------------------------------------------
+ *
+ * How long each device's transfers wait for the mutex. With two sensors on
+ * one bus that wait is the real cost of sharing, and with polled transfers it
+ * is dominated by the ToF's ~123 ms frame read. Kept per device address
+ * (each sensor is driven by one task, so per address = per task here).
+ *
+ * The slots are only touched while holding bus_mutex, so they need no lock
+ * of their own. Resolution is the 1 ms tick: a wait under 1 ms reads as 0. */
+
+#define WAIT_SLOTS 4u
+
+typedef struct {
+    uint16_t addr8; /* 0 = unused slot */
+    i2c_wait_stats_t stats;
+} wait_slot_t;
+
+static wait_slot_t wait_slots[WAIT_SLOTS];
+
+static void record_wait(uint16_t addr8, uint32_t waited_ms) {
+    for (uint32_t i = 0; i < WAIT_SLOTS; i++) {
+        wait_slot_t *slot = &wait_slots[i];
+        if (slot->addr8 == 0u) {
+            slot->addr8 = addr8; /* first transfer to this device */
+        }
+        if (slot->addr8 == addr8) {
+            slot->stats.transfers++;
+            if (waited_ms > 0u) {
+                slot->stats.waited++;
+            }
+            if (waited_ms > slot->stats.max_wait_ms) {
+                slot->stats.max_wait_ms = waited_ms;
+            }
+            return;
+        }
+    }
+    /* More than WAIT_SLOTS devices: not counted. There are two. */
+}
+
+/* Take the mutex and note how long that took. */
+static void take_bus(uint16_t addr8) {
+    TickType_t start = xTaskGetTickCount();
+    (void)xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    record_wait(addr8, (uint32_t)(xTaskGetTickCount() - start));
+}
+
+bool i2c_bus_wait_stats(uint16_t addr8, i2c_wait_stats_t *out) {
+    bool found = false;
+    (void)xSemaphoreTake(bus_mutex, portMAX_DELAY); /* not counted: not a transfer */
+    for (uint32_t i = 0; i < WAIT_SLOTS; i++) {
+        if (wait_slots[i].addr8 == addr8) {
+            *out = wait_slots[i].stats;
+            wait_slots[i].stats = (i2c_wait_stats_t){0}; /* start a new window */
+            found = true;
+            break;
+        }
+    }
+    (void)xSemaphoreGive(bus_mutex);
+    return found;
+}
+
 /* The HAL's timeout covers the WHOLE transfer (one tickstart, compared on
  * every flag wait), so it must scale with length: ~90 us per byte at 100 kHz,
  * doubled, plus a floor for the address phase and clock stretching. */
@@ -187,7 +250,7 @@ bool i2c_bus_write(uint16_t addr8, uint16_t reg, uint16_t reg_size, const uint8_
     if (len > 0xFFFFu) {
         return false;
     }
-    (void)xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    take_bus(addr8);
     /* The HAL's buffer argument is not const (it is shared with the receive
      * path); it never writes through it on a transmit. */
     HAL_StatusTypeDef st = HAL_I2C_Mem_Write(&i2c1, addr8, reg, reg_size, (uint8_t *)data,
@@ -200,7 +263,7 @@ bool i2c_bus_read(uint16_t addr8, uint16_t reg, uint16_t reg_size, uint8_t *data
     if (len > 0xFFFFu) {
         return false;
     }
-    (void)xSemaphoreTake(bus_mutex, portMAX_DELAY);
+    take_bus(addr8);
     HAL_StatusTypeDef st =
         HAL_I2C_Mem_Read(&i2c1, addr8, reg, reg_size, data, (uint16_t)len, timeout_ms(len));
     (void)xSemaphoreGive(bus_mutex);

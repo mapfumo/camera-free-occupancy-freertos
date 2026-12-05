@@ -8,10 +8,11 @@ then this becomes the main effort. The flagship has right of way.
 
 ## Resume here (last session 2026-12-06)
 
-A2 done; A3 step 3a done (VL53L5CX under FreeRTOS, see NOTES). **Next: 3b**,
-the AMG8833 driver in C as a second task sharing `i2c_bus` (reference:
-`../coworkos/firmware/src/amg8833.rs`; this rig's breakout answers at 0x69).
-Then 3c, interrupt-driven I2C. Plan: A3 by 1 Jan, finish 28 Feb 2027
+A2 done; A3 steps 3a and 3b done (ToF + AMG8833 as two tasks on one bus,
+see NOTES). **Next: 3c**, interrupt-driven I2C (`HAL_I2C_Mem_Read_IT` /
+`Mem_Write_IT`, completion callback -> task notification; I2C1 IRQ priority
+numerically >= 5 before any FromISR call). Compare against 3b's numbers:
+thermal gap 187 ms with 0 mutex waits. Plan: A3 by 1 Jan, finish 28 Feb 2027
 (`../plan/SIX_MONTH_ROADMAP.md`, Estimates).
 
 Session routine (one board, it lives in the rig):
@@ -79,10 +80,11 @@ Never change option bytes on this board (TZEN, RDP, boot): there is no spare.
 - [x] *Step 3a, 2026-12-06: runs on the board (see NOTES).* VL53L5CX ULD under FreeRTOS. The platform layer already exists in Rust
       in the flagship — this is the C equivalent, and comparing the two is
       worth writing up.
-- [~] Priority-inheriting mutex on the shared I2C bus. *In `i2c_bus.c`
-      since 3a; exercised for real once the AMG8833 task shares it (3b).*
-- [ ] **3b:** AMG8833 driver in C (`../coworkos/firmware/src/amg8833.rs`
-      is the reference; address 0x69 on this rig, probe both), its own task.
+- [x] Priority-inheriting mutex on the shared I2C bus. *Exercised in 3b:
+      tof's waits bounded by one thermal transfer (9–10 ms).*
+- [x] **3b:** AMG8833 driver in C, its own task, mailbox pairing with the
+      ToF, per-device bus-wait stats, host test for the conversions.
+      *2026-12-06, runs on the board (see NOTES: starvation, not contention).*
 - [ ] **3c:** Frame-ready via task notification or `xQueueSendFromISR`, not a polled
       flag. *The SATEL's INT pin is not wired and stays that way (wiring
       means working at the head). Instead: interrupt-driven I2C

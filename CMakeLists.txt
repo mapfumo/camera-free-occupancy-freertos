@@ -156,6 +156,7 @@ add_executable(${PROJECT_NAME}
     src/hal_timebase_tim6.c
     src/i2c_bus.c
     src/vl53l5cx_platform.c
+    src/amg8833.c
     src/rtt.c
     vendor/cmsis_device_u5/Source/system_stm32u5xx.c
     vendor/cmsis_device_u5/Source/startup_stm32u585xx.s

@@ -41,6 +41,21 @@ bool i2c_bus_write(uint16_t addr8, uint16_t reg, uint16_t reg_size, const uint8_
 /** @brief Read @p len bytes starting at register @p reg (see i2c_bus_write). */
 bool i2c_bus_read(uint16_t addr8, uint16_t reg, uint16_t reg_size, uint8_t *data, uint32_t len);
 
+/** Mutex waits for one device since the last i2c_bus_wait_stats() call. */
+typedef struct {
+    uint32_t transfers;   /**< transfers to this device */
+    uint32_t waited;      /**< of those, how many found the bus busy (>= 1 ms) */
+    uint32_t max_wait_ms; /**< longest wait for the mutex */
+} i2c_wait_stats_t;
+
+/**
+ * @brief Copy out, then reset, the wait statistics for device @p addr8.
+ *
+ * Takes the bus mutex itself, so it may wait a ToF frame read (~123 ms).
+ * @return false if no transfer to @p addr8 has happened yet.
+ */
+bool i2c_bus_wait_stats(uint16_t addr8, i2c_wait_stats_t *out);
+
 /** Register-address widths for reg_size: the ToF uses 16-bit, the AMG 8-bit. */
 #define I2C_REG_8BIT 1u
 #define I2C_REG_16BIT 2u
