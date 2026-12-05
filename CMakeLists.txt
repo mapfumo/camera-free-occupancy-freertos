@@ -90,6 +90,8 @@ add_library(stm32_hal STATIC
     ${HAL_DIR}/Src/stm32u5xx_hal_exti.c
     ${HAL_DIR}/Src/stm32u5xx_hal_dma.c
     ${HAL_DIR}/Src/stm32u5xx_hal_dma_ex.c
+    ${HAL_DIR}/Src/stm32u5xx_hal_tim.c
+    ${HAL_DIR}/Src/stm32u5xx_hal_tim_ex.c
 )
 target_include_directories(stm32_hal PUBLIC
     src                      # stm32u5xx_hal_conf.h lives with our code
@@ -106,10 +108,9 @@ target_compile_options(stm32_hal PRIVATE -w)
 # FreeRTOS kernel (vendor/freertos_kernel, V11.3.3)
 # ---------------------------------------------------------------------------
 #
-# Built, but NOT yet linked into the firmware: it is compiled now so that
-# src/FreeRTOSConfig.h is checked by the port's own #error guards before any
-# of it reaches the board. Step 2b adds it to target_link_libraries below.
-# Unlike the HAL, the kernel is held to this project's warnings.
+# Its own library, held to this project's warnings (unlike the HAL). The
+# kernel's .c files include FreeRTOSConfig.h from src/, and the port's
+# #error guards check it at compile time.
 
 set(RTOS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/vendor/freertos_kernel)
 set(RTOS_PORT ${RTOS_DIR}/portable/GCC/ARM_CM33_NTZ/non_secure)
@@ -137,6 +138,7 @@ target_include_directories(freertos_kernel PUBLIC
 add_executable(${PROJECT_NAME}
     src/main.c
     src/clock.c
+    src/hal_timebase_tim6.c
     src/rtt.c
     vendor/cmsis_device_u5/Source/system_stm32u5xx.c
     vendor/cmsis_device_u5/Source/startup_stm32u585xx.s
@@ -144,7 +146,14 @@ add_executable(${PROJECT_NAME}
 
 # Include paths and STM32U585xx (which selects this exact part's register
 # definitions out of the family header) come from stm32_hal, PUBLIC.
-target_link_libraries(${PROJECT_NAME} PRIVATE stm32_hal)
+target_link_libraries(${PROJECT_NAME} PRIVATE stm32_hal freertos_kernel)
+
+# cmake -B build -DSTACK_OVERFLOW_TEST=ON: adds a task that overflows its
+# stack on purpose, to prove the overflow detection works. Off normally.
+option(STACK_OVERFLOW_TEST "Build the deliberate stack-overflow task" OFF)
+if(STACK_OVERFLOW_TEST)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE STACK_OVERFLOW_TEST)
+endif()
 
 set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${PROJECT_NAME}" SUFFIX ".elf")
 

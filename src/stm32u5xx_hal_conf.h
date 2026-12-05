@@ -11,6 +11,7 @@
  *   ICACHE  the 8 KiB instruction cache (18.5 -> 8.2 ms per inference on
  *           the Rust side; the comparison is meaningless with it off here)
  *   EXTI, DMA  pulled in by GPIO / RCC internals
+ *   TIM     TIM6, the HAL's 1 ms tick once FreeRTOS owns SysTick
  *
  * To add a peripheral: un-comment its line below and add its .c file in
  * CMakeLists.txt. Nothing else in the HAL is compiled.
@@ -103,7 +104,7 @@ extern "C" {
 /* #define HAL_SMBUS_MODULE_ENABLED */
 /* #define HAL_SPI_MODULE_ENABLED */
 /* #define HAL_SRAM_MODULE_ENABLED */
-/* #define HAL_TIM_MODULE_ENABLED */
+#define HAL_TIM_MODULE_ENABLED
 /* #define HAL_TSC_MODULE_ENABLED */
 /* #define HAL_UART_MODULE_ENABLED */
 /* #define HAL_USART_MODULE_ENABLED */

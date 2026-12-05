@@ -189,6 +189,7 @@ void freertos_assert_failed(const char *file, int line);
 #define INCLUDE_uxTaskGetStackHighWaterMark 1
 #define INCLUDE_xTaskGetSchedulerState 1
 #define INCLUDE_xTaskGetCurrentTaskHandle 1
+#define INCLUDE_xTaskGetIdleTaskHandle 1    /* the monitor reports idle's stack too */
 
 /* =========================================================================
  * Handler names
@@ -196,8 +197,8 @@ void freertos_assert_failed(const char *file, int line);
 
 /* Nothing to map: the CM33 port defines SysTick_Handler, PendSV_Handler and
  * SVC_Handler under exactly the names the startup file's vector table uses
- * (older ports used vPortSVCHandler etc. and needed #defines here). Which
- * means main.c's own SysTick_Handler must go when the kernel goes in:
- * two definitions will not link. See TODO, "Decide the HAL timebase". */
+ * (older ports used vPortSVCHandler etc. and needed #defines here). So
+ * SysTick belongs to the kernel, and the HAL's tick runs on TIM6 instead
+ * (src/hal_timebase_tim6.c). */
 
 #endif /* FREERTOS_CONFIG_H */
