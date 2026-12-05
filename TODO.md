@@ -6,6 +6,23 @@ A4 is the programme's Gate 6. **A1 (toolchain) done 2026-08-02.**
 Pace: roughly one weekend day a fortnight until the flagship passes Gate 5,
 then this becomes the main effort. The flagship has right of way.
 
+## Resume here (last session 2026-12-06)
+
+A2 done; A3 step 3a done (VL53L5CX under FreeRTOS, see NOTES). **Next: 3b**,
+the AMG8833 driver in C as a second task sharing `i2c_bus` (reference:
+`../coworkos/firmware/src/amg8833.rs`; this rig's breakout answers at 0x69).
+Then 3c, interrupt-driven I2C. Plan: A3 by 1 Jan, finish 28 Feb 2027
+(`../plan/SIX_MONTH_ROADMAP.md`, Estimates).
+
+Session routine (one board, it lives in the rig):
+
+    cmake --build build
+    probe-rs run --chip STM32U585AIIx --probe 0483:374e:002300453432511530343838 build/freertos-u585.elf
+    # afterwards, ALWAYS put the occupancy firmware back:
+    cd ../coworkos/firmware && cargo run --release --bin fused_stream -- --probe 0483:374e:002300453432511530343838
+
+Never change option bytes on this board (TZEN, RDP, boot): there is no spare.
+
 ## A2 — add the ST HAL
 
 - [x] ~~Vendor `stm32u5xx_hal_driver` alongside the CMSIS drop already in
