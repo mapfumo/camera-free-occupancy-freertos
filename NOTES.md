@@ -246,3 +246,61 @@ gap may not shrink at all: 100 kHz and 1.4 KB per ToF frame set the floor.
 Small things: `rtt_print_hex` prints its own `0x` and 8 digits (the first
 run printed `0x0x00000069`). `cc` in this shell is an alias for cargo; use
 `gcc` for host builds.
+
+## Step 3c — interrupt-driven I2C with task notifications (2026-12-07)
+
+`i2c_bus.c` now starts each transfer with `HAL_I2C_Mem_Read_IT` /
+`Mem_Write_IT` and blocks the calling task in `ulTaskNotifyTake`. The HAL's
+completion callbacks (`MemRxCplt`, `MemTxCplt`, `Error`, `AbortCplt`) run in
+the I2C1 interrupt and call `vTaskNotifyGiveFromISR` + `portYIELD_FROM_ISR`.
+I2C1_EV and I2C1_ER at NVIC priority 6. A transfer that never completes
+times out (same length-scaled timeout as before), disables the IRQs and
+re-initialises the peripheral; a stale notification is cleared before each
+start. The NACK path is exercised on every boot: the AMG probe tries 0x68
+first.
+
+Measurement: FreeRTOS run-time stats on (`runtime_stats.c`, TIM2 free-running
+at 1 MHz), plus the I2C handlers timed with DWT CYCCNT, because the kernel
+charges ISR time to whichever task was interrupted. `-DI2C_POLLED=ON` builds
+the 3b polled transfers from the same source, so both were run back to back:
+
+| per 5 s, steady state | polled (3b) | interrupt (3c) |
+|---|---|---|
+| tof CPU | 67% | 0.1% |
+| thermal CPU | 11.5% | 0.0% |
+| idle | 21% | 99.7% |
+| I2C ISR | — | 0.5% (~9,500 IRQs/s, avg 90 cycles) |
+| thermal mutex waits | 0 of ~102, longest 0 ms | ~60 of ~102, **longest 124 ms** |
+| tof mutex waits | ~51 of ~350, longest 9–10 ms | same |
+| thermal longest frame gap | 187 ms | **187 ms** |
+| ToF read / frame interval | 123 ms / 195–200 ms | same |
+| start-up | thermal starved 7.3 s | thermal waits 7.2 s on the mutex |
+
+Flash 122.4 KB (polled build 118.6), RAM 40.5 KB. ToF init 7853 ms, valid
+zones 35–42, both sensors' data unchanged.
+
+**The step 3b prediction held exactly.** The CPU went from ~79% busy to
+~0.6% (counting the ISR), and the thermal task's lost time moved from
+"starved, never asks for the bus" to "blocked on the mutex for up to 124 ms"
+— one ToF frame read. The frame gap did not move at all: 187 ms in both.
+The CPU was never the bottleneck; the bus is. 100 kHz and ~1.4 KB per ToF
+frame make a 123 ms transfer whoever is waiting, and how the waiting is done
+only decides whether the CPU is free meanwhile. The freed ~79% is what A4's
+inference (8.2 ms per frame in the Rust build) and telemetry will use.
+
+The ways to shrink the gap itself are bus-side, and out of scope: 400 kHz
+(both sensors support it; untested on this wiring), or a smaller ToF result
+set (the ULD can drop fields it sends). Noted for Gate 6, not done.
+
+The ISR cost: ~9,500 interrupts a second (one per byte, plus reloads every
+255 bytes) at ~90 cycles each, ~0.5% of the CPU. DMA would remove even that;
+not worth it at this rate. (90 cycles is the handler only: exception entry
+and exit add roughly 12 cycles each on the M33.)
+
+**The priority rule, tested.** Built with `-DCMAKE_C_FLAGS=-DI2C_IRQ_PRIORITY=2u`
+(more urgent than configMAX_SYSCALL_INTERRUPT_PRIORITY 5): the first
+completion's `vTaskNotifyGiveFromISR` fails
+`configASSERT(ucCurrentPriority >= ucMaxSysCallPriority)` in
+`vPortValidateInterruptPriority` (port.c:2171), and the assert handler halts
+with the file and line printed. Without configASSERT this would be a
+corrupted ready list some time later, nowhere near the cause.

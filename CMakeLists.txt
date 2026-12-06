@@ -157,6 +157,7 @@ add_executable(${PROJECT_NAME}
     src/i2c_bus.c
     src/vl53l5cx_platform.c
     src/amg8833.c
+    src/runtime_stats.c
     src/rtt.c
     vendor/cmsis_device_u5/Source/system_stm32u5xx.c
     vendor/cmsis_device_u5/Source/startup_stm32u585xx.s
@@ -165,6 +166,15 @@ add_executable(${PROJECT_NAME}
 # Include paths and STM32U585xx (which selects this exact part's register
 # definitions out of the family header) come from stm32_hal, PUBLIC.
 target_link_libraries(${PROJECT_NAME} PRIVATE stm32_hal freertos_kernel vl53l5cx_uld)
+
+# Step 3c made I2C interrupt-driven. -DI2C_POLLED=ON builds the step 3b
+# polled transfers instead, so the two can be measured on the same code:
+#   cmake -B build-polled -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake -DI2C_POLLED=ON
+#   cmake --build build-polled
+option(I2C_POLLED "Polled (blocking) I2C transfers, as in step 3b" OFF)
+if(I2C_POLLED)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE I2C_POLLED=1)
+endif()
 
 set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME "${PROJECT_NAME}" SUFFIX ".elf")
 

@@ -1,6 +1,6 @@
 # freertos-u585 — Occupancy firmware in C on FreeRTOS
 
-**Status: A3 step 3b — VL53L5CX + AMG8833 as two FreeRTOS tasks on one I2C bus, running on the board. Interrupt-driven I2C (3c) next.**
+**Status: A3 done (step 3c) — VL53L5CX + AMG8833 as two FreeRTOS tasks on interrupt-driven I2C, running on the board (CPU 79% busy polled, 0.6% interrupt-driven). A4 (inference + telemetry) next.**
 
 The occupancy firmware from
 **[camera-free-occupancy](https://github.com/mapfumo/camera-free-occupancy)**

@@ -1,6 +1,12 @@
 /**
  * @file main.c
- * @brief Step 3b of the FreeRTOS satellite: VL53L5CX + AMG8833, two tasks, one bus.
+ * @brief Step 3c of the FreeRTOS satellite: VL53L5CX + AMG8833 on interrupt-driven I2C.
+ *
+ * 3c changed i2c_bus.c, not this file's structure: transfers now block the
+ * calling task on a notification from the I2C interrupt instead of spinning
+ * (build with -DI2C_POLLED=ON for the 3b behaviour). This file gained the
+ * monitor's CPU report, from FreeRTOS run-time stats (runtime_stats.c), so
+ * the two builds can be compared.
  *
  * Three tasks:
  *
@@ -53,6 +59,7 @@
 #include "clock.h"
 #include "i2c_bus.h"
 #include "rtt.h"
+#include "runtime_stats.h"
 
 #include "stm32u5xx_hal.h"
 
@@ -419,6 +426,49 @@ static void report_bus_waits(const char *name, bool have, const i2c_wait_stats_t
     rtt_println(" ms");
 }
 
+/* "12.3%" from a part and a whole, in integers (no printf, no floats). */
+static void print_percent(uint32_t part, uint32_t whole) {
+    uint32_t permille = whole ? (uint32_t)(((uint64_t)part * 1000u) / whole) : 0u;
+    rtt_print_int((int)(permille / 10u));
+    rtt_print(".");
+    rtt_print_int((int)(permille % 10u));
+    rtt_print("%");
+}
+
+/* CPU use over the last window, from the kernel's per-task run-time counters
+ * (1 us units, TIM2) plus the I2C ISR's own cycle count. All differences of
+ * wrapping uint32 counters, so a TIM2 wrap mid-window costs nothing. */
+static void report_cpu(void) {
+    static uint32_t last_total, last_idle, last_tof, last_thermal;
+    uint32_t total = runtime_stats_now();
+    uint32_t idle = ulTaskGetIdleRunTimeCounter();
+    uint32_t tof = ulTaskGetRunTimeCounter(tof_handle);
+    uint32_t thermal = thermal_handle ? ulTaskGetRunTimeCounter(thermal_handle) : 0u;
+    uint32_t isr_n, isr_cycles;
+    i2c_bus_isr_stats(&isr_n, &isr_cycles);
+
+    uint32_t d_total = total - last_total;
+    rtt_print("monitor: cpu, last 5 s: tof ");
+    print_percent(tof - last_tof, d_total);
+    rtt_print(", thermal ");
+    print_percent(thermal - last_thermal, d_total);
+    rtt_print(", idle ");
+    print_percent(idle - last_idle, d_total);
+    rtt_println("");
+    rtt_print("  I2C ISR ");
+    print_percent(isr_cycles / 160u, d_total); /* cycles at 160 MHz -> us */
+    rtt_print(" (");
+    rtt_print_int((int)isr_n);
+    rtt_print(" interrupts, avg ");
+    rtt_print_int(isr_n ? (int)(isr_cycles / isr_n) : 0);
+    rtt_println(" cycles), included in whichever task it interrupted");
+
+    last_total = total;
+    last_idle = idle;
+    last_tof = tof;
+    last_thermal = thermal;
+}
+
 static void monitor_task(void *arg) {
     (void)arg;
     for (;;) {
@@ -455,6 +505,7 @@ static void monitor_task(void *arg) {
         rtt_print(" ms (ideal 100), periods started late ");
         rtt_print_int((int)thermal_late);
         rtt_println(" (total)");
+        report_cpu();
         thermal_max_gap = 0; /* a racy reset can lose one sample; fine for a gauge */
         log_unlock();
     }
@@ -525,7 +576,11 @@ int main(void) {
     leds_init();
 
     rtt_println("");
-    rtt_println("freertos-u585 - step 3b: VL53L5CX + AMG8833, two tasks, one bus");
+#ifdef I2C_POLLED
+    rtt_println("freertos-u585 - step 3c build, I2C POLLED (as step 3b)");
+#else
+    rtt_println("freertos-u585 - step 3c: VL53L5CX + AMG8833, interrupt-driven I2C");
+#endif
     rtt_print("  SystemCoreClock: ");
     rtt_print_int((int)SystemCoreClock);
     rtt_print(" Hz, FreeRTOS ");

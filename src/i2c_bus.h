@@ -56,6 +56,12 @@ typedef struct {
  */
 bool i2c_bus_wait_stats(uint16_t addr8, i2c_wait_stats_t *out);
 
+/**
+ * @brief Copy out, then reset, the I2C interrupt count and the CPU cycles
+ * spent in the handlers (both 0 in the polled build).
+ */
+void i2c_bus_isr_stats(uint32_t *count, uint32_t *cycles);
+
 /** Register-address widths for reg_size: the ToF uses 16-bit, the AMG 8-bit. */
 #define I2C_REG_8BIT 1u
 #define I2C_REG_16BIT 2u

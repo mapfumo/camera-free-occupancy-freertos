@@ -6,16 +6,46 @@
  * `src/vl53l5cx/platform.rs` (transfers), and the start of
  * `src/bin/fused_stream.rs` (power and bus set-up). Same steps, same order.
  *
- * ## Blocking transfers, for now
+ * ## Interrupt-driven transfers (step 3c)
  *
- * HAL_I2C_Mem_Read/Write here POLL: the calling task spins on status flags
- * until the transfer ends. Under FreeRTOS that is legal, but the CPU stays
- * busy, so lower-priority tasks get nothing for the transfer's length. A
- * 64-zone ToF frame is about 1.4 KB, so roughly 130 ms at 100 kHz (9 bits
- * per byte at 10 us per bit). The firmware download at start-up is ~84 KB,
- * several seconds of spinning. Step 3c replaces this with interrupt-driven
- * transfers that BLOCK the task (zero CPU) until a task notification from
- * the I2C interrupt says the transfer is done.
+ * Steps 3a/3b used HAL_I2C_Mem_Read/Write, which POLL: the calling task
+ * spins on status flags until the transfer ends. A 64-zone ToF frame is
+ * ~1.4 KB, ~123 ms at 100 kHz, all of it spinning; at priority 3 that kept
+ * the thermal task off the CPU entirely (NOTES, step 3b: "starvation, not
+ * contention").
+ *
+ * Now a transfer is started with HAL_I2C_Mem_Read_IT/Write_IT, which
+ * returns at once. The I2C peripheral raises an interrupt per byte; the
+ * HAL's handler feeds or drains the data register, and when the last byte
+ * is done it calls HAL_I2C_MemRxCpltCallback (or Tx, or Error). That
+ * callback, still in the interrupt, gives the waiting task a notification.
+ * Meanwhile the task sits in ulTaskNotifyTake: BLOCKED, using no CPU, and
+ * the scheduler runs whatever else is ready.
+ *
+ *   task                         I2C1 interrupt (priority 6)
+ *   ----                         ---------------------------
+ *   take mutex
+ *   start Mem_Read_IT  -------->  byte, byte, byte ... last byte
+ *   ulTaskNotifyTake (blocked)          |
+ *        :  other tasks run             v
+ *        <------------------------  vTaskNotifyGiveFromISR
+ *   give mutex
+ *
+ * A task notification rather than a semaphore: it is a field in the task's
+ * own control block, so no object to create, and the kernel documents it as
+ * the fastest way to wake one specific task from an ISR. Its limit (one
+ * receiver) fits: exactly one task waits on a transfer, the mutex holder.
+ *
+ * ## The interrupt-priority rule
+ *
+ * An ISR that calls a FromISR function must have a priority numerically >=
+ * configMAX_SYSCALL_INTERRUPT_PRIORITY (5 on the 0-15 scale). More urgent
+ * ISRs (0-4) run even inside the kernel's critical sections, so they must
+ * never touch kernel data. Priority 6 obeys the rule. Break it and the port
+ * catches it: vPortValidateInterruptPriority fails a configASSERT on the
+ * first FromISR call (tested, see NOTES step 3c).
+ *
+ * -DI2C_POLLED=ON (CMake) builds the old polled path, for comparison.
  */
 
 #include "i2c_bus.h"
@@ -52,6 +82,24 @@
 
 static I2C_HandleTypeDef i2c1;
 static SemaphoreHandle_t bus_mutex;
+
+#ifndef I2C_POLLED
+/* 0-15, lower = more urgent; must be >= 5 (see the file comment). Override
+ * with -DI2C_IRQ_PRIORITY=2 to watch configASSERT catch the mistake. */
+#ifndef I2C_IRQ_PRIORITY
+#define I2C_IRQ_PRIORITY 6u
+#endif
+
+/* Set (under the mutex) before a transfer starts, read by the ISR. */
+static TaskHandle_t volatile waiting_task;
+static volatile bool transfer_ok;
+
+/* Time spent inside the I2C interrupt handlers, in CPU cycles (DWT CYCCNT,
+ * see runtime_stats.c). Written only by the ISR; read and reset by
+ * i2c_bus_isr_stats in a critical section. */
+static volatile uint32_t isr_count;
+static volatile uint32_t isr_cycles;
+#endif
 
 /* ---------------------------------------------------------------------------
  * Stuck-bus recovery
@@ -160,6 +208,17 @@ bool i2c_bus_init(void) {
         return false;
     }
 
+#ifndef I2C_POLLED
+    /* Two vectors: events (bytes, completion) and errors (NACK, bus error,
+     * arbitration loss). Same priority, so one never preempts the other
+     * mid-transfer. Sub-priority is unused: FreeRTOS wants all 4 bits as
+     * preemption priority, which is how HAL_Init leaves the grouping. */
+    HAL_NVIC_SetPriority(I2C1_EV_IRQn, I2C_IRQ_PRIORITY, 0);
+    HAL_NVIC_SetPriority(I2C1_ER_IRQn, I2C_IRQ_PRIORITY, 0);
+    HAL_NVIC_EnableIRQ(I2C1_EV_IRQn);
+    HAL_NVIC_EnableIRQ(I2C1_ER_IRQn);
+#endif
+
     /* 5. The mutex. Created here, not in main(), so the bus and its lock
      *    come into existence together and no task can see one without the
      *    other. A mutex (not a binary semaphore) for priority inheritance:
@@ -235,11 +294,142 @@ bool i2c_bus_wait_stats(uint16_t addr8, i2c_wait_stats_t *out) {
     return found;
 }
 
-/* The HAL's timeout covers the WHOLE transfer (one tickstart, compared on
- * every flag wait), so it must scale with length: ~90 us per byte at 100 kHz,
+/* The timeout covers the WHOLE transfer (polled: the HAL's one tickstart;
+ * interrupt-driven: the notification wait), so it must scale with length: ~90 us per byte at 100 kHz,
  * doubled, plus a floor for the address phase and clock stretching. */
 static uint32_t timeout_ms(uint32_t len) {
     return 50u + len / 5u;
+}
+
+#ifdef I2C_POLLED
+
+/* Step 3b: the task spins inside the HAL until the transfer ends. */
+static bool transfer(bool is_write, uint16_t addr8, uint16_t reg, uint16_t reg_size,
+                     uint8_t *data, uint16_t len) {
+    HAL_StatusTypeDef st =
+        is_write ? HAL_I2C_Mem_Write(&i2c1, addr8, reg, reg_size, data, len, timeout_ms(len))
+                 : HAL_I2C_Mem_Read(&i2c1, addr8, reg, reg_size, data, len, timeout_ms(len));
+    return st == HAL_OK;
+}
+
+#else
+
+/* A transfer that never completes (a slave holding SCL low forever, a lost
+ * interrupt) must not leave the task blocked and the mutex held for good.
+ * After the timeout: silence the interrupts, so a late one cannot fire into
+ * the next transfer, and re-initialise the peripheral, which also clears the
+ * HAL's "busy" state. Init still holds the configuration from i2c_bus_init. */
+static void abandon_transfer(void) {
+    HAL_NVIC_DisableIRQ(I2C1_EV_IRQn);
+    HAL_NVIC_DisableIRQ(I2C1_ER_IRQn);
+    (void)HAL_I2C_DeInit(&i2c1);
+    (void)HAL_I2C_Init(&i2c1);
+    HAL_NVIC_EnableIRQ(I2C1_EV_IRQn);
+    HAL_NVIC_EnableIRQ(I2C1_ER_IRQn);
+}
+
+/* Step 3c: start the transfer, then block until the ISR says it is done. */
+static bool transfer(bool is_write, uint16_t addr8, uint16_t reg, uint16_t reg_size,
+                     uint8_t *data, uint16_t len) {
+    /* Clear a stale notification (a completion that arrived after an earlier
+     * timeout), or the wait below would return at once, mid-transfer. */
+    (void)ulTaskNotifyTake(pdTRUE, 0);
+    transfer_ok = false;
+    waiting_task = xTaskGetCurrentTaskHandle();
+
+    HAL_StatusTypeDef st =
+        is_write ? HAL_I2C_Mem_Write_IT(&i2c1, addr8, reg, reg_size, data, len)
+                 : HAL_I2C_Mem_Read_IT(&i2c1, addr8, reg, reg_size, data, len);
+    bool ok = false;
+    if (st == HAL_OK) {
+        /* If the transfer already finished, the notification is waiting and
+         * this returns at once: a notification is not lost for arriving
+         * before the wait, unlike a bare "event" flag. */
+        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(timeout_ms(len))) != 0u) {
+            ok = transfer_ok;
+        } else {
+            abandon_transfer();
+        }
+    }
+    waiting_task = NULL;
+    return ok;
+}
+
+/* Called by the HAL inside the I2C interrupt. Wake the task; if it outranks
+ * the task that was interrupted, portYIELD_FROM_ISR switches to it as soon
+ * as the ISR returns, rather than at the next tick. */
+static void transfer_done_from_isr(bool ok) {
+    transfer_ok = ok;
+    BaseType_t higher_priority_woken = pdFALSE;
+    TaskHandle_t task = waiting_task;
+    if (task != NULL) {
+        vTaskNotifyGiveFromISR(task, &higher_priority_woken);
+    }
+    portYIELD_FROM_ISR(higher_priority_woken);
+}
+
+/* The HAL's completion callbacks: weak in the HAL, defined here. Only I2C1
+ * is in use; check anyway, as hal_timebase_tim6.c does. */
+void HAL_I2C_MemTxCpltCallback(I2C_HandleTypeDef *hi2c) {
+    if (hi2c == &i2c1) {
+        transfer_done_from_isr(true);
+    }
+}
+
+void HAL_I2C_MemRxCpltCallback(I2C_HandleTypeDef *hi2c) {
+    if (hi2c == &i2c1) {
+        transfer_done_from_isr(true);
+    }
+}
+
+/* NACK (no device at the address: the AMG probe at 0x68 lands here on every
+ * boot), bus error, arbitration loss. The HAL has already sent a STOP. */
+void HAL_I2C_ErrorCallback(I2C_HandleTypeDef *hi2c) {
+    if (hi2c == &i2c1) {
+        transfer_done_from_isr(false);
+    }
+}
+
+void HAL_I2C_AbortCpltCallback(I2C_HandleTypeDef *hi2c) {
+    if (hi2c == &i2c1) {
+        transfer_done_from_isr(false);
+    }
+}
+
+/* The vectors (named in the startup file, weak until defined). Each one is
+ * timed with the cycle counter: this is the CPU cost of the interrupt-driven
+ * design, which the kernel's per-task stats cannot see. */
+void I2C1_EV_IRQHandler(void);
+void I2C1_ER_IRQHandler(void);
+
+void I2C1_EV_IRQHandler(void) {
+    uint32_t start = DWT->CYCCNT;
+    HAL_I2C_EV_IRQHandler(&i2c1);
+    isr_cycles += DWT->CYCCNT - start;
+    isr_count++;
+}
+
+void I2C1_ER_IRQHandler(void) {
+    uint32_t start = DWT->CYCCNT;
+    HAL_I2C_ER_IRQHandler(&i2c1);
+    isr_cycles += DWT->CYCCNT - start;
+    isr_count++;
+}
+
+#endif /* I2C_POLLED */
+
+void i2c_bus_isr_stats(uint32_t *count, uint32_t *cycles) {
+#ifdef I2C_POLLED
+    *count = 0;
+    *cycles = 0;
+#else
+    taskENTER_CRITICAL(); /* masks the I2C ISR (priority 6 >= 5) */
+    *count = isr_count;
+    *cycles = isr_cycles;
+    isr_count = 0;
+    isr_cycles = 0;
+    taskEXIT_CRITICAL();
+#endif
 }
 
 bool i2c_bus_write(uint16_t addr8, uint16_t reg, uint16_t reg_size, const uint8_t *data,
@@ -253,10 +443,9 @@ bool i2c_bus_write(uint16_t addr8, uint16_t reg, uint16_t reg_size, const uint8_
     take_bus(addr8);
     /* The HAL's buffer argument is not const (it is shared with the receive
      * path); it never writes through it on a transmit. */
-    HAL_StatusTypeDef st = HAL_I2C_Mem_Write(&i2c1, addr8, reg, reg_size, (uint8_t *)data,
-                                             (uint16_t)len, timeout_ms(len));
+    bool ok = transfer(true, addr8, reg, reg_size, (uint8_t *)data, (uint16_t)len);
     (void)xSemaphoreGive(bus_mutex);
-    return st == HAL_OK;
+    return ok;
 }
 
 bool i2c_bus_read(uint16_t addr8, uint16_t reg, uint16_t reg_size, uint8_t *data, uint32_t len) {
@@ -264,8 +453,7 @@ bool i2c_bus_read(uint16_t addr8, uint16_t reg, uint16_t reg_size, uint8_t *data
         return false;
     }
     take_bus(addr8);
-    HAL_StatusTypeDef st =
-        HAL_I2C_Mem_Read(&i2c1, addr8, reg, reg_size, data, (uint16_t)len, timeout_ms(len));
+    bool ok = transfer(false, addr8, reg, reg_size, data, (uint16_t)len);
     (void)xSemaphoreGive(bus_mutex);
-    return st == HAL_OK;
+    return ok;
 }

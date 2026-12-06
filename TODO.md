@@ -6,13 +6,12 @@ A4 is the programme's Gate 6. **A1 (toolchain) done 2026-08-02.**
 Pace: roughly one weekend day a fortnight until the flagship passes Gate 5,
 then this becomes the main effort. The flagship has right of way.
 
-## Resume here (last session 2026-12-06)
+## Resume here (last session 2026-12-07)
 
-A2 done; A3 steps 3a and 3b done (ToF + AMG8833 as two tasks on one bus,
-see NOTES). **Next: 3c**, interrupt-driven I2C (`HAL_I2C_Mem_Read_IT` /
-`Mem_Write_IT`, completion callback -> task notification; I2C1 IRQ priority
-numerically >= 5 before any FromISR call). Compare against 3b's numbers:
-thermal gap 187 ms with 0 mutex waits. Plan: A3 by 1 Jan, finish 28 Feb 2027
+A2 done; A3 steps 3a, 3b, 3c done (ToF + AMG8833 as two tasks, interrupt-
+driven I2C, CPU 79% -> 0.6%; see NOTES). **Next:** the A3 comparison notes
+while fresh, then A4 (inference + telemetry tasks; this is Gate 6).
+Plan: A3 by 1 Jan, finish 28 Feb 2027
 (`../plan/SIX_MONTH_ROADMAP.md`, Estimates).
 
 Session routine (one board, it lives in the rig):
@@ -70,7 +69,7 @@ Never change option bytes on this board (TZEN, RDP, boot): there is no spare.
 - [~] Size the task stacks by measuring `uxTaskGetStackHighWaterMark`, not by
       guessing. *Measured: 22-36 words used of 256. The A2 tasks are
       throwaway, so the real sizing happens on A3's tasks, the same way.*
-- [ ] (Moves to A3: nothing calls a FromISR API yet.) Check NVIC priorities
+- [x] (Done in A3 step 3c: I2C1 at 6, tested at 2.) Check NVIC priorities
       against `configMAX_SYSCALL_INTERRUPT_PRIORITY`
       *before* calling any `...FromISR` API. Getting this wrong corrupts the
       kernel in ways that take days to find.
@@ -85,8 +84,9 @@ Never change option bytes on this board (TZEN, RDP, boot): there is no spare.
 - [x] **3b:** AMG8833 driver in C, its own task, mailbox pairing with the
       ToF, per-device bus-wait stats, host test for the conversions.
       *2026-12-06, runs on the board (see NOTES: starvation, not contention).*
-- [ ] **3c:** Frame-ready via task notification or `xQueueSendFromISR`, not a polled
-      flag. *The SATEL's INT pin is not wired and stays that way (wiring
+- [x] **3c:** Frame-ready via task notification or `xQueueSendFromISR`, not a polled
+      flag. *Done 2026-12-07: CPU 79% -> 0.6%, frame gap unchanged (the bus
+      is the limit); priority rule tested, configASSERT catches it.* *The SATEL's INT pin is not wired and stays that way (wiring
       means working at the head). Instead: interrupt-driven I2C
       (HAL_I2C_Mem_Read_IT) with the completion callback notifying the
       task. Same FromISR + NVIC-priority lesson, and it removes the 123 ms

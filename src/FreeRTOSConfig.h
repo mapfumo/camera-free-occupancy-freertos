@@ -177,7 +177,16 @@ void freertos_assert_failed(const char *file, int line);
 #define configUSE_TIMERS 0              /* software timers: a daemon task we don't need yet */
 #define configUSE_CO_ROUTINES 0         /* legacy */
 #define configUSE_NEWLIB_REENTRANT 0    /* no printf/malloc from newlib in tasks */
-#define configGENERATE_RUN_TIME_STATS 0 /* later, for the CPU-load number in Gate 6 */
+/* Run-time stats (A3 step 3c): per-task CPU time, counted in 1 us units of
+ * TIM2 (runtime_stats.c), for the polled-vs-interrupt comparison and the
+ * Gate 6 CPU-load number. Costs one timer read per context switch. */
+#define configGENERATE_RUN_TIME_STATS 1
+#ifndef __ASSEMBLER__
+void runtime_stats_timer_init(void);
+uint32_t runtime_stats_now(void);
+#endif
+#define portCONFIGURE_TIMER_FOR_RUN_TIME_STATS() runtime_stats_timer_init()
+#define portGET_RUN_TIME_COUNTER_VALUE() runtime_stats_now()
 
 /* Which optional API functions to compile in. */
 #define INCLUDE_vTaskDelay 1
