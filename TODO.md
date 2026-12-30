@@ -6,12 +6,14 @@ A4 is the programme's Gate 6. **A1 (toolchain) done 2026-08-02.**
 Pace: roughly one weekend day a fortnight until the flagship passes Gate 5,
 then this becomes the main effort. The flagship has right of way.
 
-## Resume here (last session 2026-12-07)
+## Resume here (last session 2026-12-31)
 
-A2 done; A3 steps 3a, 3b, 3c done (ToF + AMG8833 as two tasks, interrupt-
-driven I2C, CPU 79% -> 0.6%; see NOTES). **Next:** the A3 comparison notes
-while fresh, then A4 (inference + telemetry tasks; this is Gate 6).
-Plan: A3 by 1 Jan, finish 28 Feb 2027
+A2 and A3 done (A3 closed 2026-12-31 with the comparison notes in NOTES;
+their "Carry into A4" list is the starting point for A4). **Next in the
+programme is not this repo:** LoRaWAN B1-B2 (`../lorawan-occupancy`, by
+8 Jan), then Gate 7 locks the board 9-22 Jan. A4 (inference + telemetry
+tasks; Gate 6) resumes here after that, by 12 Feb.
+Plan: finish 28 Feb 2027
 (`../plan/SIX_MONTH_ROADMAP.md`, Estimates).
 
 Session routine (one board, it lives in the rig):
@@ -91,7 +93,9 @@ Never change option bytes on this board (TZEN, RDP, boot): there is no spare.
       (HAL_I2C_Mem_Read_IT) with the completion callback notifying the
       task. Same FromISR + NVIC-priority lesson, and it removes the 123 ms
       per frame the CPU now spends spinning on the bus (62% of each 200 ms).*
-- [ ] Start the comparison notes while both designs are fresh, not at A4.
+- [x] Start the comparison notes while both designs are fresh, not at A4.
+      *Done 2026-12-31 (NOTES, "A3 — comparison notes"); ends with the
+      list to carry into A4.*
 
 ## Housekeeping
 

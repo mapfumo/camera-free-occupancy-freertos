@@ -304,3 +304,155 @@ completion's `vTaskNotifyGiveFromISR` fails
 `vPortValidateInterruptPriority` (port.c:2171), and the assert handler halts
 with the file and line printed. Without configASSERT this would be a
 corrupted ready list some time later, nowhere near the cause.
+
+---
+
+## A3 — comparison notes, Rust/Embassy vs C/FreeRTOS (draft, 2026-12-31)
+
+Written at the end of A3, as the roadmap asks, so Gate 6 starts from notes
+rather than memory. The Rust side is `coworkos/firmware/src/bin/fused_stream.rs`
+as deployed (Gate 5). **Not a measurements table yet:** the C build has no
+inference, telemetry, display or IMU, so any size or CPU number below is
+context, not a result. The fair table is A4's job.
+
+### Shape: one loop versus three tasks
+
+- **Rust:** no spawned tasks. `fused_stream` is one `async fn main`, a
+  sequential loop: poll `check_data_ready`, read the AMG8833, read the ToF,
+  encode, infer, debounce, write the JSON line, draw. The only `.await` in the
+  frame loop is the 5 ms poll delay. Embassy is used as a tidy superloop, not
+  as a concurrency model.
+- **C:** tof (priority 3), thermal (2), monitor; a one-slot mailbox
+  (`xQueueOverwrite` / `xQueuePeek`) carries the newest thermal frame; a
+  priority-inheriting mutex guards I2C1.
+
+So A3 did not compare two concurrency models doing the same job. It compared
+**a design that needed no concurrency** with one that has it. Worth saying
+plainly in the write-up: the Rust version was simple *because* it was serial,
+not because Embassy made concurrency simple.
+
+### Sharing the bus
+
+- **Rust:** one `BusContext`, reached two ways: the ULD's C callbacks through
+  a raw `*mut BusContext`, the AMG driver through `unsafe { (*ctx).i2c() }`.
+  It is sound only because every call is blocking and the loop is serial; a
+  comment says "taking `&mut bus` again after this point would invalidate
+  the pointer the ULD holds — don't". The borrow checker did not settle the
+  sharing; `unsafe` and a comment did. The C ULD keeps a pointer, and no
+  Rust lifetime can describe that.
+- **C:** a mutex, plus per-device wait statistics. Priority inheritance was
+  seen working: tof's longest wait (9–10 ms) is bounded by one thermal
+  transfer.
+
+For Gate 6's "borrow-checker friction" item: the friction did not show up
+as compile errors. It showed up as a design kept serial so the `unsafe`
+stayed sound. Splitting the Rust version into tasks would need an
+`embassy_sync` mutex around the bus, **and** the ULD's pointer would still
+bypass it.
+
+### Waiting on the bus: the main asymmetry
+
+Both originals spin. Rust: `I2c::new_blocking`, and the ULD's `WaitMs` is
+`block_for`. C polled build (3b): `HAL_I2C_Mem_*` and busy loops.
+
+The C fix in 3c was cheap: start the transfer under interrupt and
+`ulTaskNotifyTake` **from inside the ULD's platform callback**. That works
+because each FreeRTOS task has its own stack, so a task can block deep
+inside a synchronous C call chain and resume there. CPU went from ~79% to
+~0.6%.
+
+**As far as I can see, the same fix is not open to the Rust version.** An
+Embassy task gives up the CPU only by returning to the executor at an
+`.await`, and a synchronous C callback called from the ULD cannot await. Async
+I2C (`I2c::new` with interrupts/DMA) helps the AMG driver, which is pure Rust,
+but not the ULD's 123 ms `get_ranging_data` or its 7.8 s firmware download.
+That download blocks the whole executor today. Options to check at A4, not
+decided:
+
+- accept it (nothing else in `fused_stream` needs the CPU during the read;
+  this is the honest current state);
+- run the ULD on a higher-priority interrupt executor, so it can preempt
+  thread-mode tasks while it spins (it still spins);
+- replace the ULD's I2C calls with a Rust state machine that can await
+  (in effect a rewrite of the transport, which this project's FFI rule
+  avoids).
+
+This is the most interesting finding for the write-up. Stackful threads
+make "C library calls a blocking callback" free; stackless async makes it the
+one thing that cannot be made async from outside. **Verify before
+publishing**, ideally with a small experiment, not reasoning alone.
+
+### Pairing the two sensors
+
+- **Rust:** the AMG8833 is read synchronously, just before the ToF, on the
+  ToF's frame-ready. Skew ~12 ms, plus up to ~100 ms of the AMG's own 10 Hz
+  internal update.
+- **C:** thermal reads at 10 Hz on its own; tof peeks the mailbox. Paired
+  frames are 4–63 ms old.
+
+The two are about equally fresh in practice, but they are not the same
+observation, and **the model was trained on the Rust pairing**. Decide at A4
+whether the C version copies the Rust pairing (one task, simpler, same
+data) or keeps the mailbox (the better RTOS exercise). It has to be decided
+before inference outputs are compared frame for frame.
+
+### Failure behaviour (needed for Gate 6's stalled-I2C test)
+
+| | Rust | C |
+|---|---|---|
+| Stuck bus at boot | 9-pulse recovery (`i2c_recovery.rs`) | same, ported (`bus_recover`) |
+| Transfer timeout | fixed 1000 ms (`cfg.timeout`) | scaled by length; then IRQs off, peripheral re-initialised |
+| Thermal read fails | pair skipped, stream continues | thermal task halts (`give_up`) |
+| ToF read fails | `stall()` | `tof_give_up`, red LED |
+
+Make thermal-failure behaviour the same before the stalled-transaction
+test, or the test measures a policy difference, not the concurrency model.
+
+### Platform layer (from 3a)
+
+- 8-bit address in C (ULD and HAL agree); Rust shifts to 7-bit.
+- No write chunking in C (`HAL_I2C_Mem_Write` handles >255 bytes);
+  Rust builds 256-byte buffers.
+- `WaitMs` yields in C (`vTaskDelay`), spins in Rust (`block_for`). That
+  forces C to do all ULD calls after `vTaskStartScheduler`.
+- ULD structs `static` in C (~2.8 KB would overflow a 2 KiB stack); in Rust
+  they live in `main`'s future, sized by the compiler.
+
+### Memory and the safety nets
+
+- **C** has to size stacks: measured tof 198/512, thermal 102/256, monitor
+  38/256 words, and a 32 KB `heap_4` of which ~27 KB is still free.
+  Overflow is caught in hardware: PSPLIM, tested in 2b. A bad interrupt
+  priority is caught by `configASSERT`, tested in 3c. Both nets had to be
+  switched on and proved by hand.
+- **Rust** has no heap and no per-task stacks to size; the future's size
+  is fixed at compile time. But it has **no stack-overflow protection set up**:
+  no `flip-link`, no PSPLIM in `cortex-m-rt` 0.7. An overflow would grow
+  down into `.bss`/`.data` silently. Unlikely with 786 KB of RAM and one
+  shallow loop, but it is the same failure the C side catches, and the
+  write-up should not imply Rust covers it. Possible A4 item: add `flip-link`
+  and prove it the way 2b proved PSPLIM.
+- Interrupt priorities: the Rust side never set an NVIC priority by hand,
+  because blocking drivers need none. The C side met the
+  `configMAX_SYSCALL_INTERRUPT_PRIORITY` rule as soon as it went interrupt-driven.
+
+### Size, for context only (not comparable yet)
+
+| | flash | RAM |
+|---|---|---|
+| Rust `fused_stream` (Gate 5: + model, display, IMU, telemetry) | ~209 KB (text 65 K, rodata 142 K) | ~13.7 KB static, no heap |
+| C step 3c (sensors only) | 122 KB (84 KB of it the ULD firmware blob) | 40.5 KB (32 KB of it the heap) |
+
+The ULD blob is in both. Most of the rest of Rust's rodata is the model and
+its runtime, which C only gets at A4. Until then these numbers mean nothing.
+
+### Carry into A4
+
+1. Decide the pairing (copy Rust's, or keep the mailbox).
+2. Match the thermal-failure policy before the stalled-I2C test.
+3. Test the "C callback cannot await" claim with a small experiment.
+4. Consider `flip-link` on the Rust side, so both have a stack-overflow net.
+5. Measure both at the same scope: same features, same 160 MHz with ICACHE
+   on, same 100 kHz bus. Use run-time stats for C; for Rust,
+   DWT CYCCNT around the loop, or an idle-time counter.
+6. Bus-side gains (400 kHz, smaller ToF result set) stay out of scope.
