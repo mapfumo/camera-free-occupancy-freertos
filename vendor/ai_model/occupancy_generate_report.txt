@@ -1,0 +1,231 @@
+ST Edge AI Core v4.0.1-20581 7ed50de05
+Created date          : 2026-11-30 17:33:09
+Parameters            : generate --model ml/results/occupancy_cnn.onnx --target stm32u5 --name occupancy --workspace ml/runs/st/ws --output ml/runs/st/gen
+
+Exec/report summary (generate)
+--------------------------------------------------------------------------------------------
+model file         :   /home/tony/dev/6-month-plan/coworkos/ml/results/occupancy_cnn.onnx   
+type               :   onnx                                                                 
+c_name             :   occupancy                                                            
+compression        :   lossless                                                             
+options            :   allocate-inputs, allocate-outputs, use-lite-runtime, use-st-ai       
+optimization       :   balanced                                                             
+target/series      :   stm32u5                                                              
+workspace dir      :   /home/tony/dev/6-month-plan/coworkos/ml/runs/st/ws                   
+output dir         :   /home/tony/dev/6-month-plan/coworkos/ml/runs/st/gen                  
+model_fmt          :   float                                                                
+model_name         :   occupancy_cnn                                                        
+model_hash         :   0xf6d8f9b1d1b299c303e8ed9342ededda                                   
+params #           :   11,091 items (43.32 KiB)                                             
+--------------------------------------------------------------------------------------------
+input 1/1          :   'input', f32(1x3x8x8), 768 Bytes, activations                        
+output 1/1         :   'logits', f32(1x3), 12 Bytes, activations                            
+macc               :   186,787                                                              
+weights (ro)       :   44,364 B (43.32 KiB) (1 segment)                                     
+activations (rw)   :   5,888 B (5.75 KiB) (1 segment) *                                     
+ram (total)        :   5,888 B (5.75 KiB) = 5,888 + 0 + 0                                   
+--------------------------------------------------------------------------------------------
+(*) 'input'/'output' buffers are allocated in the activations buffer
+
+Model name - occupancy_cnn
+------ ----------------------------------------------------- -------------------- -------------- --------- -------------------------------- --- --------------- ----------------- -------------------------------- 
+m_id   layer (type,original)                                 oshape               param/size          macc                     connected to   | c_size          c_macc            c_type                           
+------ ----------------------------------------------------- -------------------- -------------- --------- -------------------------------- --- --------------- ----------------- -------------------------------- 
+7      head_1_weight (Placeholder, Gemm)                     [b:32,c:256]         8,192/32,768                                                | +128(+0.4%)     +8,224(+100.0%)   Dense_[7]                        
+       head_1_bias (Placeholder, Gemm)                       [b:32]               32/128                                                      | -128(-100.0%)                     
+------ ----------------------------------------------------- -------------------- -------------- --------- -------------------------------- --- --------------- ----------------- -------------------------------- 
+9      head_3_weight (Placeholder, Gemm)                     [b:3,c:32]           96/384                                                      | +12(+3.1%)      +99(+100.0%)      Dense_[o][9]                     
+       head_3_bias (Placeholder, Gemm)                       [b:3]                3/12                                                        | -12(-100.0%)                      
+------ ----------------------------------------------------- -------------------- -------------- --------- -------------------------------- --- --------------- ----------------- -------------------------------- 
+0      input (Input, )                                       [b:1,h:8,w:8,c:3]                                                                |                                   
+------ ----------------------------------------------------- -------------------- -------------- --------- -------------------------------- --- --------------- ----------------- -------------------------------- 
+1      _features_features..v_output_0 (Conv2D, Conv)         [b:1,h:8,w:8,c:16]   448/1,792         27,664                            input   |                                   Conv2D_[1]                       
+------ ----------------------------------------------------- -------------------- -------------- --------- -------------------------------- --- --------------- ----------------- -------------------------------- 
+2      _features_features..u_output_0 (Nonlinearity, Relu)   [b:1,h:8,w:8,c:16]                      1,024   _features_features..v_output_0   |                 +96(+9.4%)        Transpose_/Nonlinearity_[0, 2]   
+------ ----------------------------------------------------- -------------------- -------------- --------- -------------------------------- --- --------------- ----------------- -------------------------------- 
+3      _features_features..v_output_0 (Conv2D, Conv)         [b:1,h:8,w:8,c:16]   2,320/9,280      147,472   _features_features..u_output_0   |                                   Conv2D_[3]                       
+------ ----------------------------------------------------- -------------------- -------------- --------- -------------------------------- --- --------------- ----------------- -------------------------------- 
+4      _features_features..u_output_0 (Nonlinearity, Relu)   [b:1,h:8,w:8,c:16]                      1,024   _features_features..v_output_0   |                                   Nonlinearity_[4]                 
+------ ----------------------------------------------------- -------------------- -------------- --------- -------------------------------- --- --------------- ----------------- -------------------------------- 
+5      _features_features..l_output_0 (Pool, MaxPool)        [b:1,h:4,w:4,c:16]                      1,024   _features_features..u_output_0   |                                   Pool_[5]                         
+------ ----------------------------------------------------- -------------------- -------------- --------- -------------------------------- --- --------------- ----------------- -------------------------------- 
+6      _head_head_0_Flatten_output_0 (Reshape, Flatten)      [b:1,c:256]                                     _features_features..l_output_0   |                 +128(+100.0%)     Transpose_[6]                    
+------ ----------------------------------------------------- -------------------- -------------- --------- -------------------------------- --- --------------- ----------------- -------------------------------- 
+7      _head_head_1_Gemm_output_0 (Gemm, Gemm)               [b:1,c:32]                              8,224    _head_head_0_Flatten_output_0   |                 -8,224(-100.0%)   
+                                                                                                                              head_1_weight   | 
+                                                                                                                                head_1_bias   | 
+------ ----------------------------------------------------- -------------------- -------------- --------- -------------------------------- --- --------------- ----------------- -------------------------------- 
+8      _head_head_2_Relu_output_0 (Nonlinearity, Relu)       [b:1,c:32]                                 32       _head_head_1_Gemm_output_0   |                                   Nonlinearity_[8]                 
+------ ----------------------------------------------------- -------------------- -------------- --------- -------------------------------- --- --------------- ----------------- -------------------------------- 
+9      logits (Gemm, Gemm)                                   [b:1,c:3]                                  99       _head_head_2_Relu_output_0   |                 -99(-100.0%)      
+                                                                                                                              head_3_weight   | 
+                                                                                                                                head_3_bias   | 
+------ ----------------------------------------------------- -------------------- -------------- --------- -------------------------------- --- --------------- ----------------- -------------------------------- 
+model/c-model: macc=186,563/186,787 +224(+0.1%) weights=44,364/44,364  activations=--/5,888 io=--/0
+
+
+
+Generated C-graph summary
+------------------------------------------------------------------------------------------------------------------------
+model name            : occupancy_cnn
+c-name                : occupancy
+c-node #              : 10
+c-array #             : 21
+activations size      : 5888 (1 segment)
+weights size          : 44364 (1 segment)
+macc                  : 186787
+inputs                : ['input_output']
+outputs               : ['logits_output']
+
+C-Arrays (21)
+------ ------------------------------------------------ ------------ ------------------------- ------------- --------- 
+c_id   name (*_array)                                   item/size    domain/mem-pool           c-type        comment   
+------ ------------------------------------------------ ------------ ------------------------- ------------- --------- 
+0      _features_features_0_Conv_output_0_bias          16/64        weights/weights           const float             
+1      _features_features_0_Conv_output_0_output        1024/4096    activations/**default**   float                   
+2      _features_features_0_Conv_output_0_scratch0      27/108       activations/**default**   float                   
+3      _features_features_0_Conv_output_0_weights       432/1728     weights/weights           const float             
+4      _features_features_1_Relu_output_0_output        1024/4096    activations/**default**   float                   
+5      _features_features_2_Conv_output_0_bias          16/64        weights/weights           const float             
+6      _features_features_2_Conv_output_0_output        1024/4096    activations/**default**   float                   
+7      _features_features_2_Conv_output_0_scratch0      144/576      activations/**default**   float                   
+8      _features_features_2_Conv_output_0_weights       2304/9216    weights/weights           const float             
+9      _features_features_3_Relu_output_0_output        1024/4096    activations/**default**   float                   
+10     _features_features_4_MaxPool_output_0_output     256/1024     activations/**default**   float                   
+11     _head_head_0_Flatten_output_0_to_chlast_output   256/1024     activations/**default**   float                   
+12     _head_head_1_Gemm_output_0_bias                  32/128       weights/weights           const float             
+13     _head_head_1_Gemm_output_0_output                32/128       activations/**default**   float                   
+14     _head_head_1_Gemm_output_0_weights               8192/32768   weights/weights           const float             
+15     _head_head_2_Relu_output_0_output                32/128       activations/**default**   float                   
+16     input_Transpose_output                           192/768      activations/**default**   float                   
+17     input_output                                     192/768      activations/**default**   float         /input    
+18     logits_bias                                      3/12         weights/weights           const float             
+19     logits_output                                    3/12         activations/**default**   float         /output   
+20     logits_weights                                   96/384       weights/weights           const float             
+------ ------------------------------------------------ ------------ ------------------------- ------------- --------- 
+
+C-Layers (10)
+------ ----------------------------------------- ---- --------------- -------- ------- --------------------------------------------------- -------------------- 
+c_id   name (*_layer)                            id   layer_type      macc     rom     tensors                                             shape (array id)     
+------ ----------------------------------------- ---- --------------- -------- ------- --------------------------------------------------- -------------------- 
+0      input_Transpose                           2    Transpose       96       0       I: input_output                                     f32(1x3x8x8) (17)    
+                                                                                       O: input_Transpose_output                           f32(1x8x8x3) (16)    
+------ ----------------------------------------- ---- --------------- -------- ------- --------------------------------------------------- -------------------- 
+1      _features_features_0_Conv_output_0        1    Conv2D          27664    1792    I: input_Transpose_output                           f32(1x8x8x3) (16)    
+                                                                                       S: _features_features_0_Conv_output_0_scratch0                           
+                                                                                       W: _features_features_0_Conv_output_0_weights       f32(16x3x3x3) (3)    
+                                                                                       W: _features_features_0_Conv_output_0_bias          f32(16) (0)          
+                                                                                       O: _features_features_0_Conv_output_0_output        f32(1x8x8x16) (1)    
+------ ----------------------------------------- ---- --------------- -------- ------- --------------------------------------------------- -------------------- 
+2      _features_features_1_Relu_output_0        2    Nonlinearity    1024     0       I: _features_features_0_Conv_output_0_output        f32(1x8x8x16) (1)    
+                                                                                       O: _features_features_1_Relu_output_0_output        f32(1x8x8x16) (4)    
+------ ----------------------------------------- ---- --------------- -------- ------- --------------------------------------------------- -------------------- 
+3      _features_features_2_Conv_output_0        3    Conv2D          147472   9280    I: _features_features_1_Relu_output_0_output        f32(1x8x8x16) (4)    
+                                                                                       S: _features_features_2_Conv_output_0_scratch0                           
+                                                                                       W: _features_features_2_Conv_output_0_weights       f32(16x3x3x16) (8)   
+                                                                                       W: _features_features_2_Conv_output_0_bias          f32(16) (5)          
+                                                                                       O: _features_features_2_Conv_output_0_output        f32(1x8x8x16) (6)    
+------ ----------------------------------------- ---- --------------- -------- ------- --------------------------------------------------- -------------------- 
+4      _features_features_3_Relu_output_0        4    Nonlinearity    1024     0       I: _features_features_2_Conv_output_0_output        f32(1x8x8x16) (6)    
+                                                                                       O: _features_features_3_Relu_output_0_output        f32(1x8x8x16) (9)    
+------ ----------------------------------------- ---- --------------- -------- ------- --------------------------------------------------- -------------------- 
+5      _features_features_4_MaxPool_output_0     5    Pool            1024     0       I: _features_features_3_Relu_output_0_output        f32(1x8x8x16) (9)    
+                                                                                       O: _features_features_4_MaxPool_output_0_output     f32(1x4x4x16) (10)   
+------ ----------------------------------------- ---- --------------- -------- ------- --------------------------------------------------- -------------------- 
+6      _head_head_0_Flatten_output_0_to_chlast   6    Transpose       128      0       I: _features_features_4_MaxPool_output_0_output     f32(1x4x4x16) (10)   
+                                                                                       O: _head_head_0_Flatten_output_0_to_chlast_output   f32(1x16x4x4) (11)   
+------ ----------------------------------------- ---- --------------- -------- ------- --------------------------------------------------- -------------------- 
+7      _head_head_1_Gemm_output_0                7    Dense           8224     32896   I: _head_head_0_Flatten_output_0_to_chlast_output   f32(1x16x4x4) (11)   
+                                                                                       W: _head_head_1_Gemm_output_0_weights               f32(32x256) (14)     
+                                                                                       W: _head_head_1_Gemm_output_0_bias                  f32(32) (12)         
+                                                                                       O: _head_head_1_Gemm_output_0_output                f32(1x32) (13)       
+------ ----------------------------------------- ---- --------------- -------- ------- --------------------------------------------------- -------------------- 
+8      _head_head_2_Relu_output_0                8    Nonlinearity    32       0       I: _head_head_1_Gemm_output_0_output                f32(1x32) (13)       
+                                                                                       O: _head_head_2_Relu_output_0_output                f32(1x32) (15)       
+------ ----------------------------------------- ---- --------------- -------- ------- --------------------------------------------------- -------------------- 
+9      logits                                    9    Dense           99       396     I: _head_head_2_Relu_output_0_output                f32(1x32) (15)       
+                                                                                       W: logits_weights                                   f32(3x32) (20)       
+                                                                                       W: logits_bias                                      f32(3) (18)          
+                                                                                       O: logits_output                                    f32(1x3) (19)        
+------ ----------------------------------------- ---- --------------- -------- ------- --------------------------------------------------- -------------------- 
+
+
+
+Number of operations per c-layer
+------- ------ ------------------------------------------------ --------- -------------- 
+c_id    m_id   name (type)                                            #op           type 
+------- ------ ------------------------------------------------ --------- -------------- 
+0       2      input_Transpose (Transpose)                             96   smul_f32_f32 
+1       1      _features_features..v_output_0 (Conv2D)             27,664   smul_f32_f32 
+2       2      _features_features..u_output_0 (Nonlinearity)        1,024     op_f32_f32 
+3       3      _features_features..v_output_0 (Conv2D)            147,472   smul_f32_f32 
+4       4      _features_features..u_output_0 (Nonlinearity)        1,024     op_f32_f32 
+5       5      _features_features..l_output_0 (Pool_Max)            1,024   smul_f32_f32 
+6       6      _head_head_0_Flatt.._to_chlast (Transpose)             128   smul_f32_f32 
+7       7      _head_head_1_Gemm_output_0 (Dense)                   8,224   smul_f32_f32 
+8       8      _head_head_2_Relu_output_0 (Nonlinearity)               32     op_f32_f32 
+9       9      logits (Dense)                                          99   smul_f32_f32 
+------- ------ ------------------------------------------------ --------- -------------- 
+total                                                             186,787 
+
+Number of operation types
+---------------- --------- ----------- 
+operation type           #           % 
+---------------- --------- ----------- 
+smul_f32_f32       184,707       98.9% 
+op_f32_f32           2,080        1.1% 
+
+Complexity report (model)
+------ --------------------------------------- ------------------------- ------------------------- -------- 
+m_id   name                                    c_macc                    c_rom                     c_id     
+------ --------------------------------------- ------------------------- ------------------------- -------- 
+7      head_1_weight                           |                  4.4%   ||||||||||||||||  74.2%   [7]      
+9      head_3_weight                           |                  0.1%   |                  0.9%   [9]      
+1      _features_features_0_Conv_output_0      |||               14.8%   |                  4.0%   [1]      
+2      _features_features_1_Relu_output_0      |                  0.6%   |                  0.0%   [0, 2]   
+3      _features_features_2_Conv_output_0      ||||||||||||||||  79.0%   |||||             20.9%   [3]      
+4      _features_features_3_Relu_output_0      |                  0.5%   |                  0.0%   [4]      
+5      _features_features_4_MaxPool_output_0   |                  0.5%   |                  0.0%   [5]      
+6      _head_head_0_Flatten_output_0           |                  0.1%   |                  0.0%   [6]      
+8      _head_head_2_Relu_output_0              |                  0.0%   |                  0.0%   [8]      
+------ --------------------------------------- ------------------------- ------------------------- -------- 
+macc=186,787 weights=44,364 act=5,888 ram_io=0
+ 
+ Requested memory size by section - "stm32u5" target
+ ------------------------------- ------- -------- ------ ------- 
+ module                             text   rodata   data     bss 
+ ------------------------------- ------- -------- ------ ------- 
+ NetworkRuntime1201_CM33_GCC.a     3,540        0      0       0 
+ occupancy.o                       1,650       72    724      40 
+ lib (toolchain)*                      0        0      0       0 
+ ------------------------------- ------- -------- ------ ------- 
+ RT total**                        5,190       72    724      40 
+ ------------------------------- ------- -------- ------ ------- 
+ weights                               0   44,368      0       0 
+ activations                           0        0      0   5,888 
+ states                                0        0      0       0 
+ io                                    0        0      0       0 
+ ------------------------------- ------- -------- ------ ------- 
+ TOTAL                             5,190   44,440    724   5,928 
+ ------------------------------- ------- -------- ------ ------- 
+ *  toolchain objects (libm/libgcc*)
+ ** RT AI runtime objects (kernels+infrastructure)
+  
+  Summary - "stm32u5" target
+  ---------------------------------------------------
+               FLASH (ro)      %*   RAM (rw)       % 
+  ---------------------------------------------------
+  RT total          5,986   11.9%        764   11.5% 
+  ---------------------------------------------------
+  TOTAL            50,354              6,652         
+  ---------------------------------------------------
+  *  rt/total
+
+
+Generated files (5)
+------------------------------------------------------------------------- 
+/home/tony/dev/6-month-plan/coworkos/ml/runs/st/gen/occupancy_data.h      
+/home/tony/dev/6-month-plan/coworkos/ml/runs/st/gen/occupancy_data.c      
+/home/tony/dev/6-month-plan/coworkos/ml/runs/st/gen/occupancy.h           
+/home/tony/dev/6-month-plan/coworkos/ml/runs/st/gen/occupancy.c           
+/home/tony/dev/6-month-plan/coworkos/ml/runs/st/gen/occupancy_details.h   

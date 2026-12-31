@@ -8,22 +8,11 @@ then this becomes the main effort. The flagship has right of way.
 
 ## Resume here (last session 2026-12-31)
 
-A2 and A3 done (A3 closed 2026-12-31 with the comparison notes in NOTES;
-their "Carry into A4" list is the starting point for A4). Gate 7 locks
-the board 31 Dec-4 Jan (accelerated 2026-12-31): write and compile A4
-(inference + telemetry tasks; Gate 6) off-board meanwhile, then run it on
-the board from 4 Jan. Gate 6 by ~11 Jan.
-Plan: finish 28 Feb 2027
-(`../plan/SIX_MONTH_ROADMAP.md`, Estimates).
-
-Session routine (one board, it lives in the rig):
-
-    cmake --build build
-    probe-rs run --chip STM32U585AIIx --probe 0483:374e:002300453432511530343838 build/freertos-u585.elf
-    # afterwards, ALWAYS put the occupancy firmware back:
-    cd ../coworkos/firmware && cargo run --release --bin fused_stream -- --probe 0483:374e:002300453432511530343838
-
-Never change option bytes on this board (TZEN, RDP, boot): there is no spare.
+A4 written off-board and host-tested (see "A4" below): model, encode,
+debounce, telemetry, five tasks; the C pipeline matches a Rust log frame
+for frame. Next is the board, from Mon 4 Jan when Gate 7 releases it:
+flash, check the monitor, then the Gate 6 measurements. Gate 6 by ~11 Jan.
+Plan: finish 28 Feb 2027 (accelerated: ~18 Jan).
 
 ## A2 — add the ST HAL
 
@@ -96,6 +85,40 @@ Never change option bytes on this board (TZEN, RDP, boot): there is no spare.
 - [x] Start the comparison notes while both designs are fresh, not at A4.
       *Done 2026-12-31 (NOTES, "A3 — comparison notes"); ends with the
       list to carry into A4.*
+
+## A4 — the full firmware (Gate 6)
+
+Written off-board 2026-12-31 while Gate 7 holds the board (until Mon 4 Jan).
+
+- [x] Model in: vendor/ai_model copied unchanged from coworkos (v3,
+      signature 0x484118ab97bfb1cc); ST runtime linked from the ST Edge AI
+      install; `src/model.c` wraps it as `inference/mod.rs` does.
+- [x] Ports of `encode.rs` (plus the ToF column flip), `debounce.rs` and
+      `telemetry.rs` (byte-identical JSON line, USART1 115200).
+- [x] Five tasks: tof 4, thermal 3, inference 2, telemetry 1, monitor 1;
+      pair queue (2) and report queue (4), copies only.
+- [x] Carry-into-A4 1: pairing kept as the mailbox, documented in main.c;
+      pairs with thermal older than 250 ms are skipped.
+- [x] Carry-into-A4 2: a failed thermal read is counted and skipped, as
+      fused_stream, never fatal.
+- [x] Host parity: `tests/replay_rust_log.py` replays a Rust log through
+      the C pipeline (`tests/host_pipeline.c`). On the 16-minute boot
+      fixture: encode identical to tools/encode.py, softmax within 1.3e-7,
+      0 class and 0 report mismatches over 4,783 frames and 958 reports.
+- [x] Builds clean: 184 KB flash at -Og, 178 KB at -Os (`-DOPT_FLAG=-Os`,
+      matching Rust's opt-level "s"); RAM 49 KB, 32 KB of it heap.
+- [ ] On the board (after 4 Jan): flash, check RTT boot, model init and
+      the monitor; stack high-water marks, then trim INFER_STACK_WORDS.
+- [ ] On-board parity: the C firmware's JSON lines through the bridge;
+      a stretch side by side with the Rust run's states.
+- [ ] Measurements for the Gate 6 table, both firmwares at the same scope
+      (carry-into-A4 5): flash/RAM, inference us, CPU per task, heartbeat
+      jitter, stalled-I2C behaviour. Rust has the display and IMU; build a
+      fused_stream variant without them, or account for them, before
+      comparing sizes.
+- [ ] Carry-into-A4 3: the "C callback cannot await" experiment.
+- [ ] The newlib stdio warnings now also come from the ST runtime
+      (stai_internal.o pulls in stdio); check what it costs in flash.
 
 ## Housekeeping
 

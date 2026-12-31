@@ -41,6 +41,10 @@ set(CPU_FLAGS
     -mfloat-abi=hard
 )
 
+# Gate 6 measures at -Os, matching coworkos's release profile (opt-level
+# "s"): cmake -B build-os -DOPT_FLAG=-Os. The model is -O2 either way.
+set(OPT_FLAG "-Og" CACHE STRING "Optimisation flag for our code, HAL, kernel and ULD")
+
 add_compile_options(
     ${CPU_FLAGS}
     -Wall
@@ -49,7 +53,7 @@ add_compile_options(
     -Wshadow            # a local quietly hiding an outer variable
     -Wdouble-promotion  # a stray double, which on an SP-only FPU is software
     -Wundef             # #if on a macro that was never defined
-    -Og                 # optimise, but keep the code steppable in a debugger
+    ${OPT_FLAG}         # -Og by default: optimised, still steppable in a debugger
     -g3
     -ffunction-sections # each function in its own section, so the linker...
     -fdata-sections     # ...can discard whatever is never called
@@ -94,6 +98,8 @@ add_library(stm32_hal STATIC
     ${HAL_DIR}/Src/stm32u5xx_hal_tim_ex.c
     ${HAL_DIR}/Src/stm32u5xx_hal_i2c.c
     ${HAL_DIR}/Src/stm32u5xx_hal_i2c_ex.c
+    ${HAL_DIR}/Src/stm32u5xx_hal_uart.c     # A4: the occupancy line
+    ${HAL_DIR}/Src/stm32u5xx_hal_uart_ex.c
 )
 target_include_directories(stm32_hal PUBLIC
     src                      # stm32u5xx_hal_conf.h lives with our code
@@ -150,8 +156,34 @@ target_compile_options(vl53l5cx_uld PRIVATE -w)
 # Sources
 # ---------------------------------------------------------------------------
 
+# --- The occupancy CNN (A4) ------------------------------------------------
+# The same ST Edge AI generated C as coworkos (vendor/ai_model/README.md),
+# plus ST's prebuilt Cortex-M33 runtime from the ST Edge AI install. -O2 for
+# the model as coworkos's build.rs compiles it, whatever the rest is built at,
+# so inference time compares like with like.
+set(STEDGEAI_DIR "/opt/ST/STEdgeAI/4.0" CACHE PATH "ST Edge AI Core install")
+set(STAI_RUNTIME ${STEDGEAI_DIR}/Middlewares/ST/AI/Lib/GCC/ARMCortexM33/NetworkRuntime1201_CM33_GCC.a)
+if(NOT EXISTS ${STAI_RUNTIME})
+    message(FATAL_ERROR "ST Edge AI runtime not found at ${STAI_RUNTIME}; set STEDGEAI_DIR")
+endif()
+add_library(occupancy_model STATIC
+    vendor/ai_model/occupancy.c
+    vendor/ai_model/occupancy_data.c
+)
+target_include_directories(occupancy_model PUBLIC
+    vendor/ai_model
+    ${STEDGEAI_DIR}/Middlewares/ST/AI/Inc
+)
+target_compile_options(occupancy_model PRIVATE -w -O2)
+target_link_libraries(occupancy_model PUBLIC ${STAI_RUNTIME} m)
+
 add_executable(${PROJECT_NAME}
     src/main.c
+    src/encode.c
+    src/debounce.c
+    src/model.c
+    src/telemetry.c
+    src/telemetry_format.c
     src/clock.c
     src/hal_timebase_tim6.c
     src/i2c_bus.c
@@ -165,7 +197,7 @@ add_executable(${PROJECT_NAME}
 
 # Include paths and STM32U585xx (which selects this exact part's register
 # definitions out of the family header) come from stm32_hal, PUBLIC.
-target_link_libraries(${PROJECT_NAME} PRIVATE stm32_hal freertos_kernel vl53l5cx_uld)
+target_link_libraries(${PROJECT_NAME} PRIVATE stm32_hal freertos_kernel vl53l5cx_uld occupancy_model)
 
 # Step 3c made I2C interrupt-driven. -DI2C_POLLED=ON builds the step 3b
 # polled transfers instead, so the two can be measured on the same code:
