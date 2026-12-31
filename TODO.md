@@ -10,9 +10,9 @@ then this becomes the main effort. The flagship has right of way.
 
 A2 and A3 done (A3 closed 2026-12-31 with the comparison notes in NOTES;
 their "Carry into A4" list is the starting point for A4). Gate 7 locks
-the board 2-15 Jan (Satellite B cut 2026-12-31): write and compile A4
+the board 31 Dec-4 Jan (accelerated 2026-12-31): write and compile A4
 (inference + telemetry tasks; Gate 6) off-board meanwhile, then run it on
-the board after the lock. Gate 6 by 29 Jan.
+the board from 4 Jan. Gate 6 by ~11 Jan.
 Plan: finish 28 Feb 2027
 (`../plan/SIX_MONTH_ROADMAP.md`, Estimates).
 
