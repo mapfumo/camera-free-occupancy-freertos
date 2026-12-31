@@ -10,8 +10,8 @@ then this becomes the main effort. The flagship has right of way.
 
 A4 written off-board and host-tested (see "A4" below): model, encode,
 debounce, telemetry, five tasks; the C pipeline matches a Rust log frame
-for frame. Next is the board, from Mon 4 Jan when Gate 7 releases it:
-flash, check the monitor, then the Gate 6 measurements. Gate 6 by ~11 Jan.
+for frame. Next is the board, from Wed 6 Jan when Gate 7 releases it:
+flash, check the monitor, then the Gate 6 measurements. Gate 6 by ~13 Jan.
 Plan: finish 28 Feb 2027 (accelerated: ~18 Jan).
 
 ## A2 — add the ST HAL
@@ -107,7 +107,7 @@ Written off-board 2026-12-31 while Gate 7 holds the board (until Mon 4 Jan).
       0 class and 0 report mismatches over 4,783 frames and 958 reports.
 - [x] Builds clean: 184 KB flash at -Og, 178 KB at -Os (`-DOPT_FLAG=-Os`,
       matching Rust's opt-level "s"); RAM 49 KB, 32 KB of it heap.
-- [ ] On the board (after 4 Jan): flash, check RTT boot, model init and
+- [ ] On the board (after 6 Jan): flash, check RTT boot, model init and
       the monitor; stack high-water marks, then trim INFER_STACK_WORDS.
 - [ ] On-board parity: the C firmware's JSON lines through the bridge;
       a stretch side by side with the Rust run's states.
